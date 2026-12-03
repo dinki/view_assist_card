@@ -1,5 +1,5 @@
 import type { Translate } from '../localize/localize';
-import type { HaFormSchema, LovelaceGridOptions } from '../types/ha';
+import type { HaFormSchema, HomeAssistant, LovelaceGridOptions } from '../types/ha';
 
 /** Layout section of the card config: `layout: { type: stack, ...options }`. */
 export interface LayoutConfig {
@@ -26,6 +26,14 @@ export interface LayoutDefinition<C extends LayoutConfig = LayoutConfig> {
   defaults: Partial<C>;
   /** Sections-view sizing for the card while this layout is active. */
   gridOptions?: LovelaceGridOptions;
-  /** ha-form schema for the layout's options (the `type` field is added by the editor). */
-  schema(t: Translate, config: C): readonly HaFormSchema[];
+  /**
+   * ha-form schema for the layout's options (the `type` field is added by the editor). `hass` is
+   * there for options listed from HA itself (e.g. dashboards).
+   */
+  schema(t: Translate, config: C, hass?: HomeAssistant): readonly HaFormSchema[];
+  /**
+   * Optional: load data the schema lists (e.g. a dashboard's views). The editor calls it when the
+   * layout config changes and re-renders once it resolves; `schema` reads the loaded data.
+   */
+  loadEditorData?(hass: HomeAssistant, config: C): Promise<unknown>;
 }

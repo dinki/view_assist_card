@@ -2,6 +2,7 @@ import { mdiCardOutline } from '@mdi/js';
 import { css, nothing, type PropertyValues } from 'lit';
 import { state } from 'lit/decorators.js';
 import type { LovelaceCard, LovelaceCardConfig } from '../types/ha';
+import { createCard } from '../utils/cards';
 import { VAWidget, defineWidget } from './base-widget';
 import type { WidgetConfig } from './types';
 
@@ -75,22 +76,12 @@ class CardWidget extends VAWidget<CardWidgetConfig> {
       this._element = undefined;
       return;
     }
-    const helpers = await window.loadCardHelpers?.();
-    if (!helpers || id !== this._buildId) return;
-    const element = await helpers.createCardElement(card);
-    if (id !== this._buildId) return;
-    if (this.hass) element.hass = this.hass;
-    element.preview = this.preview;
-    // HA asks for a rebuild when e.g. a custom card's definition loads after first render.
-    element.addEventListener(
-      'll-rebuild',
-      (ev) => {
-        ev.stopPropagation();
-        void this._build();
-      },
-      { once: true },
-    );
-    this._element = element;
+    const element = await createCard(card, {
+      hass: this.hass,
+      preview: this.preview,
+      onRebuild: () => void this._build(),
+    });
+    if (element && id === this._buildId) this._element = element;
   }
 
   protected override render() {

@@ -50,7 +50,7 @@ src/
     index.ts                  Layout registry, normalizeLayout(), DEFAULT_LAYOUT
     types.ts                  LayoutConfig, LayoutDefinition
     base-layout.ts            VALayout base element + defineLayout()
-    <name>.ts                 One file per layout (stack.ts, weather.ts, timers.ts)
+    <name>.ts                 One file per layout (stack.ts, weather.ts, timers.ts, view.ts)
   widgets/
     index.ts                  Widget registry
     types.ts                  WidgetConfig, WidgetDefinition
@@ -76,7 +76,8 @@ src/
   utils/                      fireEvent, safeDefine, hasConfigOrEntitiesChanged, loadHaComponents,
                               datetime (locale/12-24h/time zone), config (stripEmpty/stripDefaults),
                               css (isCssSize/cssSize, FONT_WEIGHTS/cssFontWeight), clock (ClockController/renderTimeParts),
-                              action (fireTapAction/hasAction/activateOnKey)
+                              action (fireTapAction/hasAction/activateOnKey), cards (createCard),
+                              lovelace (dashboard config cache, findView)
 test/                         Vitest specs + mock hass helpers
 scripts/deploy.mjs            Copy bundle into View Assist
 ```
@@ -120,6 +121,17 @@ widgets:
   `view_assist.cancel_timer` (as the stock VA timers view), and the tile is dimmed until VA drops
   it. Full-page layouts that may overflow scroll inside their size-container host, so the card
   header stays put.
+- **View layout** (`layouts/view.ts`) shows an existing dashboard view. Dashboard configs come
+  from `utils/lovelace.ts`: fetched once per page with `lovelace/config`, refetched on
+  `lovelace_updated`, failures retried by the next subscriber. Cards are built with
+  `utils/cards.ts` `createCard()` (shared with the `card` widget) and arranged like HA's panel /
+  masonry / sections views. Sections mirror hui-sections-view: the column count is measured in
+  JS (`sectionColumnCount`, ResizeObserver), sections span `min(column_span, columns)` with
+  `12 × span` card columns, and sizes come from HA's `--ha-view-sections-*` variables. Every `hass` goes straight to the built cards from `shouldUpdate`
+  without re-rendering the layout; cards are rebuilt only when that view's config changes. A view
+  layout inside another showing the same view renders a warning instead (nesting check).
+- Layout definitions can take `hass` in `schema()` and provide `loadEditorData()` for options
+  listed from HA (the editor awaits it and re-renders).
 - **Weather data**: forecasts come only from `weather/subscribe_forecast` (HA 2024.3+), never
   the removed `forecast` attribute. Pick the type from `supported_features` (daily → twice_daily →
   hourly) and normalise with `toForecastDays()` (`utils/weather.ts`). The optional hourly strip

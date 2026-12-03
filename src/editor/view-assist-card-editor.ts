@@ -185,6 +185,7 @@ export class ViewAssistCardEditor extends LitElement implements LovelaceCardEdit
 
   private _renderLayoutTab() {
     const layoutDef = getLayout(this._layout.type);
+    this._loadLayoutData();
     return html`
       <ha-form
         .hass=${this.hass}
@@ -210,6 +211,22 @@ export class ViewAssistCardEditor extends LitElement implements LovelaceCardEdit
 
   /* ---------- Layout ---------- */
 
+  /** Layout config the editor data was last loaded for. */
+  private _layoutDataFor?: string;
+
+  /** Let the layout load what its schema lists (e.g. views), then re-render with it. */
+  private _loadLayoutData(): void {
+    const layout = this._layout;
+    const layoutDef = getLayout(layout.type);
+    const key = JSON.stringify(layout);
+    if (!this.hass || !layoutDef?.loadEditorData || key === this._layoutDataFor) return;
+    this._layoutDataFor = key;
+    void layoutDef
+      .loadEditorData(this.hass, { ...layoutDef.defaults, ...layout })
+      .catch(() => undefined)
+      .then(() => this.requestUpdate());
+  }
+
   private _layoutSchema(): HaFormSchema[] {
     const layout = this._layout;
     const layoutDef = getLayout(layout.type);
@@ -228,10 +245,11 @@ export class ViewAssistCardEditor extends LitElement implements LovelaceCardEdit
         },
       },
       ...(layoutDef
-        ? layoutDef.schema(scopedLocalize(this.hass, `layouts.${layout.type}`), {
-            ...layoutDef.defaults,
-            ...layout,
-          })
+        ? layoutDef.schema(
+            scopedLocalize(this.hass, `layouts.${layout.type}`),
+            { ...layoutDef.defaults, ...layout },
+            this.hass,
+          )
         : []),
     ];
   }

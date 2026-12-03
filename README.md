@@ -121,6 +121,7 @@ own card picker and card editor (visual or code).
 | `stack`   | `main` | Widgets in a single column/row                                                                                        |
 | `weather` | `main` | Full-page weather: current conditions + N-day forecast (widgets sit beside the current conditions)                    |
 | `timers`  | `main` | All View Assist timers, alarms, reminders and delayed commands with countdowns and cancel buttons (widgets sit above) |
+| `view`    | `main` | An existing dashboard view shown inside the card (widgets sit above)                                                  |
 
 Weather layout options:
 
@@ -162,6 +163,26 @@ the card, below the header. A single timer is shown as one larger tile in the ce
 (`--va-timers-single-width`, `--va-timers-single-max-height`), with the usual button size. With no
 timers, "No timers set" is shown in the centre. Colours can be themed with
 `--va-timers-<timer|alarm|reminder|command>-color` and `--va-timers-sounding-color`.
+
+View layout options:
+
+```yaml
+layout:
+  type: view
+  view: music # view path (as in its URL) or position (0 = first)
+  dashboard: view-assist # optional, defaults to the dashboard the card is on
+```
+
+Shows the cards of an existing view under the card's header and background, arranged as the view
+arranges them: panel views show their first card filling the space, masonry views flow their cards
+into columns, and sections views use HA's 12-column section grid with each card's own size, and each
+section's width (including full width) and height. As in HA, a section never spans more columns
+than fit the screen. Edits to
+the view show up live, and a view too tall for the screen scrolls inside the card. Not reproduced:
+view badges, card and section visibility conditions, and automatically generated (strategy) views.
+A view can't contain a card that shows the same view. Theme with `--va-view-gap`,
+`--va-view-padding` and `--va-view-column-width`; sections follow HA's own
+`--ha-view-sections-*` theme variables.
 
 ### Screen height
 

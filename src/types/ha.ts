@@ -52,6 +52,18 @@ export interface HomeAssistant {
     target?: Record<string, unknown>,
   ) => Promise<unknown>;
   callWS: <T>(msg: MessageBase) => Promise<T>;
+  /** Sidebar panels by url path; dashboards have `component_name: 'lovelace'`. */
+  panels?: Record<string, PanelInfo>;
+  /** Url path of the panel being shown, e.g. `lovelace` or `view-assist`. */
+  panelUrl?: string;
+}
+
+/** src/types.ts PanelInfo (subset). */
+export interface PanelInfo {
+  component_name: string;
+  url_path: string;
+  title?: string | null;
+  icon?: string | null;
 }
 
 /* ---------- Actions (mirrors src/data/lovelace/config/action.ts) ---------- */
@@ -105,6 +117,35 @@ export type ActionConfig =
 export interface LovelaceCardConfig {
   type: string;
   [key: string]: unknown;
+}
+
+/* ---------- Dashboard config (mirrors src/data/lovelace/config/*.ts, subset) ---------- */
+
+export interface LovelaceSectionConfig {
+  type?: string;
+  cards?: LovelaceCardConfig[];
+  /** Section width in view columns (the UI's section width, up to "full width"). */
+  column_span?: number;
+  /** Section height in view rows. */
+  row_span?: number;
+}
+
+export interface LovelaceViewConfig {
+  type?: string;
+  title?: string;
+  path?: string;
+  icon?: string;
+  cards?: LovelaceCardConfig[];
+  sections?: LovelaceSectionConfig[];
+  max_columns?: number;
+  /** Generated views (e.g. the default "areas" dashboard) have no cards until generated. */
+  strategy?: Record<string, unknown>;
+}
+
+/** `lovelace/config` result: a dashboard with views, or a strategy-generated one. */
+export interface LovelaceDashboardConfig {
+  views?: LovelaceViewConfig[];
+  strategy?: Record<string, unknown>;
 }
 
 export interface LovelaceGridOptions {

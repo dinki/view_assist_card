@@ -173,6 +173,24 @@
       "fields": {
         "confirm_cancel": "Confirm before cancelling"
       }
+    },
+    "view": {
+      "name": "Dashboard view",
+      "no_view": "Choose a view to show.",
+      "not_found": "View not found: {view}",
+      "loop": "This view contains this card, so it can't be shown inside itself.",
+      "strategy": "This view is generated automatically by Home Assistant and can't be shown here.",
+      "load_error": "Couldn't load the dashboard: {error}",
+      "default_dashboard": "Overview",
+      "view_number": "View {number}",
+      "fields": {
+        "dashboard": "Dashboard",
+        "view": "View"
+      },
+      "helpers": {
+        "dashboard": "Leave empty for the dashboard this card is on.",
+        "view": "Pick a view, or type its path."
+      }
     }
   },
   "widgets": {

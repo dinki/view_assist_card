@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../src/view-assist-card';
 import type { ViewAssistCardEditor } from '../src/editor/view-assist-card-editor';
 import type { ViewAssistCardConfig } from '../src/types/config';
+import { clearDashboardCache } from '../src/utils/lovelace';
 import { mockHass } from './helpers';
 
 async function createEditor(config: Partial<ViewAssistCardConfig>) {
@@ -100,6 +101,34 @@ describe('card editor', () => {
     expect(changed).toHaveBeenLastCalledWith(
       expect.objectContaining({ layout: { type: 'stack', gap: 20, direction: 'horizontal' } }),
     );
+  });
+});
+
+describe('layout editor data', () => {
+  it("loads a layout's editor data and re-renders the form with it", async () => {
+    clearDashboardCache();
+    const hass = mockHass();
+    const callWS = vi.fn(async () => ({ views: [{ path: 'home', title: 'Home' }] }));
+    Object.assign(hass, {
+      callWS,
+      panelUrl: 'view-assist',
+      connection: { subscribeEvents: vi.fn(async () => () => undefined) },
+    });
+    const editor = document.createElement('view-assist-card-editor') as ViewAssistCardEditor;
+    editor.hass = hass;
+    editor.setConfig({ type: 'custom:view-assist-card', layout: { type: 'view' } });
+    document.body.appendChild(editor);
+    await editor.updateComplete;
+    expect(callWS).toHaveBeenCalledOnce();
+
+    const viewOptions = () =>
+      (
+        shadow(editor, 'ha-form') as HTMLElement & {
+          schema: { name: string; selector?: { select?: { options: { value: string }[] } } }[];
+        }
+      ).schema.find((field) => field.name === 'view')!.selector!.select!.options;
+    await vi.waitFor(() => expect(viewOptions()).toEqual([{ value: 'home', label: 'Home' }]));
+    clearDashboardCache();
   });
 });
 
