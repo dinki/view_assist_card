@@ -1,0 +1,403 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveHeader } from '../src/header/config';
+import { isStatusIconVisible } from '../src/header/status-icons';
+import '../src/view-assist-card';
+import type { ViewAssistCard } from '../src/view-assist-card';
+import type { VAStatus, VATimer } from '../src/viewassist/types';
+import { mockEntity, mockHass } from './helpers';
+
+const NOW = new Date('2026-12-02T14:00:00Z');
+
+const timer = (overrides: Partial<VATimer> & { expires: string }): VATimer => ({
+  id: overrides.expires,
+  timer_class: 'timer',
+  status: 'running',
+  ...overrides,
+  timer_info: { expires_at: overrides.expires },
+});
+
+function setStatus(status: VAStatus | undefined, delta = 0) {
+  window.viewassist = status ? { config: status, server_time_delta: delta } : undefined;
+}
+
+async function createCard(header: unknown, status?: VAStatus) {
+  setStatus(status);
+  const card = document.createElement('view-assist-card') as ViewAssistCard;
+  card.setConfig({ type: 'custom:view-assist-card', header: header as never });
+  card.hass = mockHass(
+    [mockEntity('weather.home', 'sunny', { temperature: 21 }), mockEntity('weather.va', 'rainy')],
+    { time_zone: 'server', time_format: '24' },
+  );
+  card.hass.formatEntityAttributeValue = (_s, _a) => '21 °C';
+  document.body.appendChild(card);
+  await card.updateComplete;
+  const el = card.shadowRoot!.querySelector('va-card-header') as HTMLElement & {
+    updateComplete: Promise<boolean>;
+  };
+  await el?.updateComplete;
+  return { card, header: el };
+}
+
+const zone = (header: HTMLElement, pos: string) =>
+  header.shadowRoot!.querySelector(`.zone.${pos}`)!;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  setStatus(undefined);
+  vi.useRealTimers();
+});
+
+describe('resolveHeader', () => {
+  it('is off unless configured, and honours show: false', () => {
+    expect(resolveHeader(undefined)).toBeUndefined();
+    expect(resolveHeader({ show: false })).toBeUndefined();
+  });
+
+  it('applies defaults', () => {
+    expect(resolveHeader({})).toMatchObject({
+      weather: { show: true, position: 'left' },
+      clock: { show: false, position: 'center', time_format: 'auto', show_seconds: false },
+      timers: { show: true, position: 'center', count: 2 },
+      status_icons: [],
+    });
+  });
+
+  it('validates', () => {
+    expect(() => resolveHeader({ weather: { position: 'top' } })).toThrow(/position/);
+    expect(() => resolveHeader({ timers: { count: 3 } })).toThrow(/count/);
+    expect(() => resolveHeader({ clock: { position: 'top' } })).toThrow(/position/);
+    expect(() => resolveHeader({ clock: { time_format: '36' } })).toThrow(/time_format/);
+    expect(() => resolveHeader({ clock: { font_size: 'huge' } })).toThrow(/font_size/);
+    expect(() => resolveHeader({ status_icons: [{ icon: 'mdi:x' }] })).toThrow(/attribute/);
+    expect(() => resolveHeader({ status_icons: {} })).toThrow(/list/);
+  });
+});
+
+describe('isStatusIconVisible', () => {
+  const status: VAStatus = { muted: true, mode: 'hold', status_icons: ['mic', 'dnd'], dnd: false };
+
+  it('defaults to truthy, with lists non-empty', () => {
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'muted' }, status)).toBe(true);
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'dnd' }, status)).toBe(false);
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'missing' }, status)).toBe(false);
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'status_icons' }, status)).toBe(true);
+  });
+
+  it('supports state, state lists and state_not', () => {
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'mode', state: 'hold' }, status)).toBe(true);
+    expect(
+      isStatusIconVisible({ icon: 'x', attribute: 'mode', state: ['normal', 'cycle'] }, status),
+    ).toBe(false);
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'mode', state_not: 'hold' }, status)).toBe(
+      false,
+    );
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'muted', state: 'true' }, status)).toBe(
+      true,
+    );
+  });
+
+  it('matches list membership and nested paths', () => {
+    expect(
+      isStatusIconVisible({ icon: 'x', attribute: 'status_icons', state: 'dnd' }, status),
+    ).toBe(true);
+    const nested: VAStatus = { config: { default: { weather_entity: 'weather.va' } } };
+    expect(
+      isStatusIconVisible({ icon: 'x', attribute: 'config.default.weather_entity' }, nested),
+    ).toBe(true);
+  });
+
+  it('is hidden without View Assist', () => {
+    expect(isStatusIconVisible({ icon: 'x', attribute: 'muted' }, undefined)).toBe(false);
+  });
+});
+
+describe('header rendering', () => {
+  it('places items in their zones', async () => {
+    const { header } = await createCard(
+      {
+        weather: { entity: 'weather.home', position: 'right' },
+        timers: { position: 'left' },
+        status_icons: [{ icon: 'mdi:microphone-off', attribute: 'muted', position: 'center' }],
+      },
+      { muted: true, timers: [] },
+    );
+    expect(zone(header, 'right').querySelector('va-card-header-weather')).not.toBeNull();
+    expect(zone(header, 'left').querySelector('va-card-header-timers')).not.toBeNull();
+    expect(zone(header, 'center').querySelector('.status-icon')).not.toBeNull();
+  });
+
+  it('falls back to the View Assist weather entity', async () => {
+    const { header } = await createCard(
+      {},
+      { config: { default: { weather_entity: 'weather.va' } } },
+    );
+    const weather = zone(header, 'left').querySelector('va-card-header-weather') as HTMLElement & {
+      entity?: string;
+    };
+    expect(weather.entity).toBe('weather.va');
+  });
+
+  it('shows temperature with the weather icon', async () => {
+    const { header } = await createCard({ weather: { entity: 'weather.home' } });
+    const weather = zone(header, 'left').querySelector('va-card-header-weather')!;
+    await (weather as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(weather.shadowRoot!.querySelector('ha-state-icon')).not.toBeNull();
+    expect(weather.shadowRoot!.querySelector('.temperature')?.textContent?.trim()).toBe('21 °C');
+  });
+
+  it('updates status icons when View Assist status changes', async () => {
+    const { card, header } = await createCard(
+      { status_icons: [{ icon: 'mdi:microphone-off', attribute: 'muted' }] },
+      { muted: false },
+    );
+    expect(header.shadowRoot!.querySelector('.status-icon')).toBeNull();
+
+    setStatus({ muted: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await card.updateComplete;
+    await header.updateComplete;
+    expect(header.shadowRoot!.querySelector('.status-icon')).not.toBeNull();
+  });
+
+  it('fires the status icon tap action', async () => {
+    const tap_action = { action: 'perform-action', perform_action: 'switch.turn_on' };
+    const { card, header } = await createCard(
+      { status_icons: [{ icon: 'mdi:microphone-off', attribute: 'muted', tap_action }] },
+      { muted: true },
+    );
+    const handler = vi.fn();
+    card.addEventListener('hass-action', handler);
+    (header.shadowRoot!.querySelector('.status-icon') as HTMLElement).click();
+    expect(handler.mock.calls[0][0].detail).toEqual({ config: { tap_action }, action: 'tap' });
+  });
+});
+
+describe('timers pill', () => {
+  async function pill(timers: VATimer[], config: Record<string, unknown> = {}, delta = 0) {
+    const { header } = await createCard({ timers: config }, { timers });
+    window.viewassist!.server_time_delta = delta;
+    const el = zone(header, 'center').querySelector('va-card-header-timers') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+      requestUpdate: () => void;
+    };
+    el.requestUpdate();
+    await el.updateComplete;
+    return el;
+  }
+  const values = (el: HTMLElement) =>
+    [...el.shadowRoot!.querySelectorAll('.value')].map((v) => v.textContent);
+
+  async function tapPill(config: Record<string, unknown>, timersPath?: string | null) {
+    const running = [timer({ expires: '2026-12-02T14:05:00Z' })];
+    const { card, header } = await createCard(
+      { timers: config },
+      { timers: running, config: { dashboard: { timers: timersPath } } },
+    );
+    const el = zone(header, 'center').querySelector('va-card-header-timers') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await el.updateComplete;
+    const handler = vi.fn();
+    card.addEventListener('hass-action', handler);
+    const pillEl = el.shadowRoot!.querySelector('.pill') as HTMLElement;
+    pillEl.click();
+    return { pillEl, handler };
+  }
+
+  it("opens the View Assist device's timers view when tapped", async () => {
+    const { pillEl, handler } = await tapPill({}, '/view-assist/alarm');
+    expect(pillEl.getAttribute('role')).toBe('button');
+    expect(handler.mock.calls[0][0].detail).toEqual({
+      action: 'tap',
+      config: { tap_action: { action: 'navigate', navigation_path: '/view-assist/alarm' } },
+    });
+  });
+
+  it('adds the leading slash View Assist allows to be left out', async () => {
+    const { handler } = await tapPill({}, 'view-assist/alarm');
+    expect(handler.mock.calls[0][0].detail.config.tap_action.navigation_path).toBe(
+      '/view-assist/alarm',
+    );
+  });
+
+  it('uses a configured tap action instead, and none turns tapping off', async () => {
+    const tap_action = { action: 'navigate', navigation_path: '/lovelace/timers' };
+    expect(
+      (await tapPill({ tap_action }, '/view-assist/alarm')).handler.mock.calls[0][0].detail,
+    ).toEqual({ action: 'tap', config: { tap_action } });
+    document.body.innerHTML = '';
+    const none = await tapPill({ tap_action: { action: 'none' } }, '/view-assist/alarm');
+    expect(none.handler).not.toHaveBeenCalled();
+    expect(none.pillEl.hasAttribute('role')).toBe(false);
+  });
+
+  it('is not tappable without a timers view', async () => {
+    const { pillEl, handler } = await tapPill({}, null);
+    expect(handler).not.toHaveBeenCalled();
+    expect(pillEl.hasAttribute('role')).toBe(false);
+  });
+
+  it('shows nothing without active timers', async () => {
+    const el = await pill([timer({ expires: '2026-12-02T14:05:00Z', status: 'expired' })]);
+    expect(el.shadowRoot!.querySelector('.pill')).toBeNull();
+  });
+
+  it('shows the next two, soonest first, sounding first', async () => {
+    const el = await pill([
+      timer({ expires: '2026-12-02T15:00:00Z' }),
+      timer({ expires: '2026-12-02T14:04:30Z' }),
+      timer({ expires: '2026-12-02T14:10:00Z' }),
+      timer({ expires: '2026-12-02T13:59:00Z', status: 'sounding' }),
+    ]);
+    expect(values(el)).toEqual(['0:00', '4:30']);
+    expect(el.shadowRoot!.querySelector('.sounding')).not.toBeNull();
+  });
+
+  it('respects count and show_name', async () => {
+    const el = await pill([timer({ expires: '2026-12-02T15:01:05Z', name: 'Pasta' })], {
+      count: 1,
+      show_name: true,
+    });
+    expect(values(el)).toEqual(['1:01:05']);
+    expect(el.shadowRoot!.querySelector('.name')?.textContent).toBe('Pasta');
+  });
+
+  it('shows alarm time of day, with weekday when not within a day', async () => {
+    const el = await pill([
+      timer({ expires: '2026-12-02T18:30:00Z', timer_class: 'alarm' }),
+      timer({ expires: '2026-12-04T07:00:00Z', timer_class: 'reminder' }),
+    ]);
+    expect(values(el)).toEqual(['18:30', 'Fri 07:00']);
+  });
+
+  it('counts down each second using the server time delta', async () => {
+    const el = await pill([timer({ expires: '2026-12-02T14:01:00Z' })], {}, 10_000);
+    expect(values(el)).toEqual(['0:50']);
+    await vi.advanceTimersByTimeAsync(1000);
+    await el.updateComplete;
+    expect(values(el)).toEqual(['0:49']);
+  });
+});
+
+describe('header clock', () => {
+  async function headerClock(clock: Record<string, unknown>, status?: VAStatus) {
+    vi.setSystemTime(new Date('2026-12-02T14:05:09Z'));
+    const { card, header } = await createCard({ clock: { show: true, ...clock } }, status);
+    const el = header.shadowRoot!.querySelector('va-card-header-clock') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await el?.updateComplete;
+    return { card, header, el };
+  }
+  const text = (el: HTMLElement) =>
+    el.shadowRoot!.querySelector('.clock')!.textContent!.replace(/\s+/g, ' ').trim();
+
+  it('is hidden unless enabled', async () => {
+    const { header } = await createCard({});
+    expect(header.shadowRoot!.querySelector('va-card-header-clock')).toBeNull();
+  });
+
+  it('shows the time only, in the middle by default', async () => {
+    const { header, el } = await headerClock({});
+    expect(zone(header, 'center').contains(el)).toBe(true);
+    expect(text(el)).toBe('14:05'); // mock profile is 24h
+    expect(el.shadowRoot!.querySelector('.date')).toBeNull();
+  });
+
+  it('supports 12h, seconds and font size', async () => {
+    const { el } = await headerClock({ time_format: '12', show_seconds: true, font_size: '2rem' });
+    expect(text(el)).toBe('2:05:09 PM');
+    expect(el.shadowRoot!.querySelector('.period')?.textContent).toBe('PM');
+    expect((el.shadowRoot!.querySelector('.clock') as HTMLElement).style.fontSize).toBe('2rem');
+  });
+
+  it('auto follows the View Assist device time format', async () => {
+    const { el } = await headerClock(
+      {},
+      { config: { dashboard: { display_settings: { time_format: 'hour_12' } } } },
+    );
+    expect(text(el)).toBe('2:05 PM');
+  });
+
+  it('renders in zone order weather, clock, timers', async () => {
+    const { header } = await createCard(
+      {
+        weather: { entity: 'weather.home', position: 'center' },
+        clock: { show: true },
+        timers: { position: 'center' },
+      },
+      { timers: [] },
+    );
+    const tags = [...zone(header, 'center').children].map((c) => c.tagName.toLowerCase());
+    expect(tags).toEqual([
+      'va-card-header-weather',
+      'va-card-header-clock',
+      'va-card-header-timers',
+    ]);
+  });
+
+  it('fires its tap action', async () => {
+    const tap_action = { action: 'navigate', navigation_path: '/view-assist/clock' };
+    const { card, el } = await headerClock({ tap_action });
+    const handler = vi.fn();
+    card.addEventListener('hass-action', handler);
+    (el.shadowRoot!.querySelector('.clock') as HTMLElement).click();
+    expect(handler.mock.calls[0][0].detail.config).toEqual({ tap_action });
+  });
+});
+
+describe('View Assist status icons in the header', () => {
+  const va: VAStatus = { entity_id: 'sensor.va', status_icons: ['dnd', 'view:music|music'] };
+
+  it('are off by default', async () => {
+    const { header } = await createCard({}, va);
+    expect(header.shadowRoot!.querySelector('.va-icon')).toBeNull();
+  });
+
+  it('render the device status items in the chosen zone, after custom icons', async () => {
+    const { header } = await createCard(
+      {
+        view_assist_icons: { show: true, position: 'left' },
+        status_icons: [{ icon: 'mdi:star', attribute: 'entity_id', position: 'left' }],
+      },
+      va,
+    );
+    const icons = [...zone(header, 'left').querySelectorAll('ha-icon')] as (HTMLElement & {
+      icon: string;
+    })[];
+    expect(icons.map((i) => i.icon)).toEqual(['mdi:star', 'mdi:minus-circle', 'mdi:music']);
+  });
+
+  it('update as View Assist changes its status icons', async () => {
+    const { card, header } = await createCard({ view_assist_icons: { show: true } }, va);
+    expect(header.shadowRoot!.querySelectorAll('.va-icon')).toHaveLength(2);
+
+    setStatus({ ...va, status_icons: ['mic'] });
+    await vi.advanceTimersByTimeAsync(1000);
+    await card.updateComplete;
+    await header.updateComplete;
+    const icons = header.shadowRoot!.querySelectorAll('.va-icon');
+    expect([...icons].map((i) => i.getAttribute('data-item'))).toEqual(['mic']);
+  });
+
+  it('fire the View Assist action on tap', async () => {
+    const { card, header } = await createCard({ view_assist_icons: { show: true } }, va);
+    const handler = vi.fn();
+    card.addEventListener('hass-action', handler);
+    (header.shadowRoot!.querySelector('[data-item=dnd]') as HTMLElement).click();
+    expect(handler.mock.calls[0][0].detail.config.tap_action).toEqual({
+      action: 'perform-action',
+      perform_action: 'view_assist.set_state',
+      data: { entity_id: 'sensor.va', do_not_disturb: false },
+    });
+  });
+
+  it('validate position', () => {
+    expect(() => resolveHeader({ view_assist_icons: { position: 'top' } })).toThrow(/position/);
+  });
+});

@@ -1,0 +1,38 @@
+import type { Translate } from '../localize/localize';
+import type { HaFormSchema } from '../types/ha';
+
+/** One entry of the card's `widgets:` list. */
+export interface WidgetConfig {
+  type: string;
+  /** Layout slot to render in. Falls back to the layout's first slot. */
+  slot?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Everything the card and editor need to know about a widget. One definition per file in
+ * `src/widgets/`, registered in `src/widgets/index.ts`.
+ *
+ * Methods (not arrow properties) are used deliberately so definitions with narrower config types
+ * can live in the shared registry.
+ */
+export interface WidgetDefinition<C extends WidgetConfig = WidgetConfig> {
+  type: C['type'];
+  /** Custom element tag that renders the widget. */
+  element: string;
+  /** MDI icon path (from @mdi/js), shown in the editor. */
+  icon: string;
+  /** Option values used when not set in config. */
+  defaults: Partial<C>;
+  /** Config inserted when the widget is added in the editor. */
+  stub: C;
+  /**
+   * ha-form schema for the widget's options. May depend on current config (conditional fields).
+   * `t` is scoped to `widgets.<type>`, `common` to the shared `common.*` strings.
+   */
+  schema(t: Translate, config: C, common: Translate): readonly HaFormSchema[];
+  /** Throw an Error for invalid config. Called from the card's setConfig. */
+  validate?(config: C): void;
+  /** One-line summary for the editor's widget list. */
+  describe?(t: Translate, config: C): string;
+}

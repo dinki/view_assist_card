@@ -1,0 +1,291 @@
+import { mdiImageOutline, mdiPageLayoutHeader, mdiViewDashboardVariantOutline } from '@mdi/js';
+import { css, html, LitElement, nothing } from 'lit';
+import { property, state } from 'lit/decorators.js';
+import type { BackgroundConfig } from '../background/types';
+import type { HeaderConfig, HeaderStatusIconConfig } from '../header/types';
+import { getLayout, layoutList, normalizeLayout, type LayoutConfig } from '../layouts';
+import { localize, scopedLocalize, tryLocalize } from '../localize/localize';
+import type { ViewAssistCardConfig } from '../types/config';
+import type { HaFormSchema, HomeAssistant, LovelaceCardEditor } from '../types/ha';
+import { stripDefaults } from '../utils/config';
+import { fireEvent } from '../utils/fire-event';
+import { loadHaComponents } from '../utils/load-ha-components';
+import type { WidgetConfig } from '../widgets';
+import { isCardItem } from '../widgets/card';
+import './background-editor';
+import './card-item-editor';
+import './events';
+import './header-editor';
+import './item-list';
+import './status-icon-editor';
+import { editorStyles } from './styles';
+import './tabs';
+import type { Tab } from './tabs';
+import './widget-editor';
+import './widget-list';
+
+/**
+ * Card-level keys from the first version of the card (a single entity tile). The card no longer
+ * uses them; they are dropped the next time the config is edited so saved YAML cleans itself up.
+ */
+const LEGACY_KEYS = ['entity', 'name', 'icon', 'show_state', 'tap_action', 'hold_action'] as const;
+
+/** Which list item has its sub-editor open. */
+type Editing = { kind: 'widget' | 'status_icon'; index: number };
+
+type TabId = 'header' | 'layout' | 'background';
+
+/**
+ * Card editor. Main view: tabs for the header, the layout (layout options + widgets) and the
+ * background. Editing a widget or status icon swaps
+ * the whole editor for that item's options, like HA's sub-element editors.
+ */
+export class ViewAssistCardEditor extends LitElement implements LovelaceCardEditor {
+  @property({ attribute: false }) public hass?: HomeAssistant;
+
+  /** Set by HA's element editor; passed to the embedded card picker/editor. */
+  @property({ attribute: false }) public lovelace?: unknown;
+
+  @state() private _config?: ViewAssistCardConfig;
+
+  @state() private _editing?: Editing;
+
+  /** Selected tab; kept while a sub-editor is open so "back" returns to the same tab. */
+  @state() private _tab: TabId = 'layout';
+
+  public setConfig(config: ViewAssistCardConfig): void {
+    this._config = config;
+  }
+
+  public override connectedCallback(): void {
+    super.connectedCallback();
+    void loadHaComponents();
+  }
+
+  private get _layout(): LayoutConfig {
+    return normalizeLayout(this._config?.layout);
+  }
+
+  private get _widgets(): WidgetConfig[] {
+    return Array.isArray(this._config?.widgets) ? this._config.widgets : [];
+  }
+
+  private get _statusIcons(): HeaderStatusIconConfig[] {
+    const icons = this._config?.header?.status_icons;
+    return Array.isArray(icons) ? icons : [];
+  }
+
+  protected override render() {
+    if (!this.hass || !this._config) return nothing;
+    return this._renderSubEditor() ?? this._renderMain();
+  }
+
+  private _renderSubEditor() {
+    const editing = this._editing;
+    if (!editing) return undefined;
+    const back = () => (this._editing = undefined);
+
+    if (editing.kind === 'widget') {
+      const widget = this._widgets[editing.index];
+      if (!widget) return undefined;
+      const slots = getLayout(this._layout.type)?.slots ?? [];
+      const changed = (ev: CustomEvent<{ config: WidgetConfig }>) =>
+        this._updateWidget(editing.index, ev.detail.config);
+      if (isCardItem(widget)) {
+        return html`
+          <va-card-card-item-editor
+            .hass=${this.hass}
+            .lovelace=${this.lovelace}
+            .config=${widget}
+            .slots=${slots}
+            @widget-config-changed=${changed}
+            @go-back=${back}
+          ></va-card-card-item-editor>
+        `;
+      }
+      return html`
+        <va-card-widget-editor
+          .hass=${this.hass}
+          .config=${widget}
+          .slots=${slots}
+          @widget-config-changed=${changed}
+          @go-back=${back}
+        ></va-card-widget-editor>
+      `;
+    }
+
+    const icon = this._statusIcons[editing.index];
+    if (!icon) return undefined;
+    return html`
+      <va-card-status-icon-editor
+        .hass=${this.hass}
+        .config=${icon}
+        @status-icon-changed=${(ev: CustomEvent<{ config: HeaderStatusIconConfig }>) =>
+          this._updateStatusIcon(editing.index, ev.detail.config)}
+        @go-back=${back}
+      ></va-card-status-icon-editor>
+    `;
+  }
+
+  private _renderMain() {
+    const tabs: Tab[] = [
+      { id: 'header', label: localize(this.hass, 'editor.tabs.header'), icon: mdiPageLayoutHeader },
+      {
+        id: 'layout',
+        label: localize(this.hass, 'editor.tabs.layout'),
+        icon: mdiViewDashboardVariantOutline,
+      },
+      {
+        id: 'background',
+        label: localize(this.hass, 'editor.tabs.background'),
+        icon: mdiImageOutline,
+      },
+    ];
+    return html`
+      <va-card-editor-tabs
+        .tabs=${tabs}
+        .selected=${this._tab}
+        @tab-changed=${(ev: CustomEvent<{ id: TabId }>) => (this._tab = ev.detail.id)}
+      ></va-card-editor-tabs>
+      <div role="tabpanel" aria-labelledby="tab-${this._tab}">
+        ${
+          this._tab === 'header'
+            ? this._renderHeaderTab()
+            : this._tab === 'background'
+              ? this._renderBackgroundTab()
+              : this._renderLayoutTab()
+        }
+      </div>
+    `;
+  }
+
+  private _renderHeaderTab() {
+    return html`
+      <va-card-header-editor
+        .hass=${this.hass}
+        .header=${this._config?.header}
+        @header-changed=${(ev: CustomEvent<{ header: HeaderConfig | undefined }>) =>
+          this._updateConfig({ header: ev.detail.header })}
+        @edit-status-icon=${(ev: CustomEvent<{ index: number }>) =>
+          (this._editing = { kind: 'status_icon', index: ev.detail.index })}
+      ></va-card-header-editor>
+    `;
+  }
+
+  private _renderBackgroundTab() {
+    return html`
+      <va-card-background-editor
+        .hass=${this.hass}
+        .background=${this._config?.background}
+        @background-changed=${(ev: CustomEvent<{ background: BackgroundConfig | undefined }>) =>
+          this._updateConfig({ background: ev.detail.background })}
+      ></va-card-background-editor>
+    `;
+  }
+
+  private _renderLayoutTab() {
+    const layoutDef = getLayout(this._layout.type);
+    return html`
+      <ha-form
+        .hass=${this.hass}
+        .data=${{ ...layoutDef?.defaults, ...this._layout }}
+        .schema=${this._layoutSchema()}
+        .computeLabel=${this._computeLayoutLabel}
+        .computeHelper=${(schema: HaFormSchema) =>
+          tryLocalize(this.hass, `layouts.${this._layout.type}.helpers.${schema.name}`)}
+        @value-changed=${this._layoutChanged}
+      ></ha-form>
+
+      <div class="section-title">${localize(this.hass, 'editor.widgets')}</div>
+      <va-card-widget-list
+        .hass=${this.hass}
+        .widgets=${this._widgets}
+        @widgets-changed=${(ev: CustomEvent<{ widgets: WidgetConfig[] }>) =>
+          this._updateConfig({ widgets: ev.detail.widgets })}
+        @edit-widget=${(ev: CustomEvent<{ index: number }>) =>
+          (this._editing = { kind: 'widget', index: ev.detail.index })}
+      ></va-card-widget-list>
+    `;
+  }
+
+  /* ---------- Layout ---------- */
+
+  private _layoutSchema(): HaFormSchema[] {
+    const layout = this._layout;
+    const layoutDef = getLayout(layout.type);
+    return [
+      {
+        name: 'type',
+        required: true,
+        selector: {
+          select: {
+            mode: 'dropdown',
+            options: layoutList().map((l) => ({
+              value: l.type,
+              label: localize(this.hass, `layouts.${l.type}.name`),
+            })),
+          },
+        },
+      },
+      ...(layoutDef
+        ? layoutDef.schema(scopedLocalize(this.hass, `layouts.${layout.type}`), {
+            ...layoutDef.defaults,
+            ...layout,
+          })
+        : []),
+    ];
+  }
+
+  private _computeLayoutLabel = (schema: HaFormSchema): string =>
+    schema.name === 'type'
+      ? localize(this.hass, 'editor.layout_type')
+      : localize(this.hass, `layouts.${this._layout.type}.fields.${schema.name}`);
+
+  private _layoutChanged(ev: CustomEvent<{ value: LayoutConfig }>): void {
+    ev.stopPropagation();
+    const value = ev.detail.value;
+    const layoutDef = getLayout(value.type);
+    // Switching layout drops the previous layout's options; they rarely mean the same thing.
+    const layout =
+      value.type !== this._layout.type || !layoutDef
+        ? { type: value.type }
+        : { ...stripDefaults(value, layoutDef.defaults), type: value.type };
+    this._updateConfig({ layout });
+  }
+
+  /* ---------- List items ---------- */
+
+  private _updateWidget(index: number, config: WidgetConfig): void {
+    const widgets = [...this._widgets];
+    widgets[index] = config;
+    this._updateConfig({ widgets });
+  }
+
+  private _updateStatusIcon(index: number, config: HeaderStatusIconConfig): void {
+    const status_icons = [...this._statusIcons];
+    status_icons[index] = config;
+    this._updateConfig({ header: { ...this._config?.header, status_icons } });
+  }
+
+  /* ---------- Helpers ---------- */
+
+  private _updateConfig(changes: Partial<ViewAssistCardConfig>): void {
+    if (!this._config) return;
+    const config = { ...this._config, ...changes };
+    if (config.header === undefined) delete config.header;
+    if (config.background === undefined) delete config.background;
+    for (const key of LEGACY_KEYS) delete config[key];
+    this._config = config;
+    fireEvent(this, 'config-changed', { config });
+  }
+
+  static override styles = [
+    editorStyles,
+    css`
+      va-card-header-editor,
+      va-card-widget-list {
+        display: block;
+      }
+    `,
+  ];
+}

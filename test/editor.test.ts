@@ -1,0 +1,301 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../src/view-assist-card';
+import type { ViewAssistCardEditor } from '../src/editor/view-assist-card-editor';
+import type { ViewAssistCardConfig } from '../src/types/config';
+import { mockHass } from './helpers';
+
+async function createEditor(config: Partial<ViewAssistCardConfig>) {
+  const editor = document.createElement('view-assist-card-editor') as ViewAssistCardEditor;
+  editor.hass = mockHass();
+  editor.setConfig({ type: 'custom:view-assist-card', ...config });
+  const changed = vi.fn();
+  editor.addEventListener('config-changed', (ev) =>
+    changed((ev as CustomEvent<{ config: ViewAssistCardConfig }>).detail.config),
+  );
+  document.body.appendChild(editor);
+  await editor.updateComplete;
+  return { editor, changed };
+}
+
+/** HA elements aren't defined in tests; simulate ha-form by dispatching its event. */
+function formChange(form: Element, value: unknown) {
+  form.dispatchEvent(new CustomEvent('value-changed', { detail: { value }, bubbles: true }));
+}
+
+const shadow = (el: Element, selector: string) => el.shadowRoot!.querySelector(selector)!;
+
+type Updatable = HTMLElement & { updateComplete: Promise<boolean> };
+
+async function selectTab(editor: ViewAssistCardEditor, id: 'header' | 'layout' | 'background') {
+  const tabs = shadow(editor, 'va-card-editor-tabs') as Updatable;
+  await tabs.updateComplete;
+  (shadow(tabs, `#tab-${id}`) as HTMLElement).click();
+  await editor.updateComplete;
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('card editor', () => {
+  it('adds a widget and opens its options', async () => {
+    const { editor, changed } = await createEditor({});
+    const list = shadow(editor, 'va-card-widget-list');
+    await (list as ViewAssistCardEditor).updateComplete;
+
+    formChange(shadow(list, 'ha-form'), { type: 'clock' });
+    expect(changed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ widgets: [{ type: 'clock' }] }),
+    );
+
+    await editor.updateComplete;
+    expect(shadow(editor, 'va-card-widget-editor')).toBeTruthy();
+  });
+
+  it('writes widget options without defaults', async () => {
+    const { editor, changed } = await createEditor({ widgets: [{ type: 'clock' }] });
+    const list = shadow(editor, 'va-card-widget-list');
+    list.dispatchEvent(new CustomEvent('edit-widget', { detail: { index: 0 } }));
+    await editor.updateComplete;
+
+    const widgetEditor = shadow(editor, 'va-card-widget-editor') as ViewAssistCardEditor;
+    await widgetEditor.updateComplete;
+    formChange(shadow(widgetEditor, 'ha-form'), {
+      type: 'clock',
+      time_format: '24',
+      show_seconds: false, // default
+      show_date: true, // default
+      language: '',
+    });
+
+    expect(changed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ widgets: [{ type: 'clock', time_format: '24' }] }),
+    );
+  });
+
+  it('reorders and removes widgets', async () => {
+    const widgets = [
+      { type: 'clock', time_format: '12' as const },
+      { type: 'clock', time_format: '24' as const },
+    ];
+    const { editor, changed } = await createEditor({ widgets });
+    const list = shadow(editor, 'va-card-widget-list') as ViewAssistCardEditor;
+    await list.updateComplete;
+
+    const itemList = shadow(list, 'va-card-item-list') as ViewAssistCardEditor;
+    await itemList.updateComplete;
+    const buttons = itemList.shadowRoot!.querySelectorAll('ha-icon-button');
+    (buttons[1] as HTMLElement).click(); // move first widget down
+    expect(changed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ widgets: [widgets[1], widgets[0]] }),
+    );
+
+    (buttons[3] as HTMLElement).click(); // remove first widget
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ widgets: [widgets[1]] }));
+  });
+
+  it('resets layout options when the layout type changes', async () => {
+    const { editor, changed } = await createEditor({ layout: { type: 'stack', gap: 20 } });
+    formChange(shadow(editor, 'ha-form'), { type: 'stack', gap: 20, direction: 'horizontal' });
+    expect(changed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ layout: { type: 'stack', gap: 20, direction: 'horizontal' } }),
+    );
+  });
+});
+
+describe('header editor', () => {
+  async function headerEditor(config: Partial<ViewAssistCardConfig>) {
+    const result = await createEditor(config);
+    await selectTab(result.editor, 'header');
+    const header = shadow(result.editor, 'va-card-header-editor') as ViewAssistCardEditor;
+    await header.updateComplete;
+    return { ...result, header };
+  }
+
+  it('turns the header on with defaults only', async () => {
+    const { header, changed } = await headerEditor({});
+    formChange(shadow(header, 'ha-form'), { show: true, weather: {}, timers: {} });
+    expect(changed.mock.lastCall![0].header).toEqual({});
+  });
+
+  it('writes only non-default weather/timer options', async () => {
+    const { header, changed } = await headerEditor({ header: {} });
+    formChange(shadow(header, 'ha-form'), {
+      show: true,
+      weather: { show: true, position: 'right', tap_action: { action: 'more-info' } },
+      timers: { show: true, position: 'center', count: 1, show_name: false },
+    });
+    expect(changed.mock.lastCall![0].header).toEqual({
+      weather: { position: 'right' },
+      timers: { count: 1 },
+    });
+  });
+
+  it('writes header clock options without defaults', async () => {
+    const { header, changed } = await headerEditor({ header: {} });
+    formChange(shadow(header, 'ha-form'), {
+      show: true,
+      weather: {},
+      clock: { show: true, position: 'center', time_format: '24', show_seconds: false },
+      timers: {},
+    });
+    expect(changed.mock.lastCall![0].header).toEqual({ clock: { show: true, time_format: '24' } });
+  });
+
+  it('writes View Assist status icon options without defaults', async () => {
+    const { header, changed } = await headerEditor({ header: {} });
+    formChange(shadow(header, 'ha-form'), {
+      show: true,
+      weather: {},
+      clock: {},
+      timers: {},
+      view_assist_icons: { show: true, position: 'right', show_menu: false },
+    });
+    expect(changed.mock.lastCall![0].header).toEqual({
+      view_assist_icons: { show: true, show_menu: false },
+    });
+  });
+
+  it('hiding keeps settings, or removes an empty header', async () => {
+    let { header, changed } = await headerEditor({ header: { timers: { count: 1 } } });
+    formChange(shadow(header, 'ha-form'), { show: false, weather: {}, timers: {} });
+    expect(changed.mock.lastCall![0].header).toEqual({ timers: { count: 1 }, show: false });
+
+    document.body.innerHTML = '';
+    ({ header, changed } = await headerEditor({ header: {} }));
+    formChange(shadow(header, 'ha-form'), { show: false, weather: {}, timers: {} });
+    expect(changed.mock.lastCall![0]).not.toHaveProperty('header');
+  });
+
+  it('adds a status icon and edits it in the sub-editor', async () => {
+    const { editor, header, changed } = await headerEditor({ header: {} });
+    (shadow(header, 'ha-button') as HTMLElement).click();
+    expect(changed.mock.lastCall![0].header.status_icons).toEqual([
+      { icon: 'mdi:microphone-off', attribute: 'muted' },
+    ]);
+
+    await editor.updateComplete;
+    const iconEditor = shadow(editor, 'va-card-status-icon-editor') as ViewAssistCardEditor;
+    expect(iconEditor).toBeTruthy();
+    await iconEditor.updateComplete;
+    formChange(shadow(iconEditor, 'ha-form'), {
+      icon: 'mdi:minus-circle',
+      attribute: 'do_not_disturb',
+      position: 'right', // default
+      tap_action: { action: 'none' }, // default
+      state: '',
+    });
+    expect(changed.mock.lastCall![0].header.status_icons).toEqual([
+      { icon: 'mdi:minus-circle', attribute: 'do_not_disturb' },
+    ]);
+  });
+});
+
+describe('editor tabs', () => {
+  const tabIds = (editor: ViewAssistCardEditor) => ({
+    header: !!editor.shadowRoot!.querySelector('va-card-header-editor'),
+    layout: !!editor.shadowRoot!.querySelector('va-card-widget-list'),
+  });
+
+  it('opens on the layout tab with layout options and widgets', async () => {
+    const { editor } = await createEditor({});
+    expect(tabIds(editor)).toEqual({ header: false, layout: true });
+    expect(editor.shadowRoot!.querySelector('[role=tabpanel] > ha-form')).not.toBeNull();
+  });
+
+  it('switches to the header tab', async () => {
+    const { editor } = await createEditor({});
+    await selectTab(editor, 'header');
+    expect(tabIds(editor)).toEqual({ header: true, layout: false });
+    const tabs = shadow(editor, 'va-card-editor-tabs') as Updatable;
+    await tabs.updateComplete;
+    expect(shadow(tabs, '#tab-header').getAttribute('aria-selected')).toBe('true');
+    expect(shadow(tabs, '#tab-layout').getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('supports arrow key navigation', async () => {
+    const { editor } = await createEditor({});
+    const tabs = shadow(editor, 'va-card-editor-tabs') as Updatable;
+    await tabs.updateComplete;
+    shadow(tabs, '[role=tablist]').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    await editor.updateComplete;
+    expect(editor.shadowRoot!.querySelector('va-card-background-editor')).not.toBeNull();
+  });
+
+  it('returns to the same tab after closing a sub-editor', async () => {
+    const { editor } = await createEditor({
+      header: { status_icons: [{ icon: 'mdi:x', attribute: 'muted' }] },
+    });
+    await selectTab(editor, 'header');
+    shadow(editor, 'va-card-header-editor').dispatchEvent(
+      new CustomEvent('edit-status-icon', { detail: { index: 0 } }),
+    );
+    await editor.updateComplete;
+    const sub = shadow(editor, 'va-card-status-icon-editor');
+    expect(sub).toBeTruthy();
+    expect(editor.shadowRoot!.querySelector('va-card-editor-tabs')).toBeNull();
+
+    sub.dispatchEvent(new CustomEvent('go-back'));
+    await editor.updateComplete;
+    expect(tabIds(editor).header).toBe(true);
+  });
+});
+
+describe('background editor', () => {
+  async function backgroundForm(config: Partial<ViewAssistCardConfig>) {
+    const result = await createEditor(config);
+    await selectTab(result.editor, 'background');
+    const bg = shadow(result.editor, 'va-card-background-editor') as Updatable;
+    await bg.updateComplete;
+    return { ...result, form: shadow(bg, 'ha-form') };
+  }
+
+  it('omits background when everything is default', async () => {
+    const { form, changed } = await backgroundForm({ background: { dim: 50 } });
+    formChange(form, { source: 'view_assist', fit: 'cover', dim: 20 });
+    expect(changed.mock.lastCall![0]).not.toHaveProperty('background');
+  });
+
+  it('writes a custom image', async () => {
+    const { form, changed } = await backgroundForm({});
+    formChange(form, { source: 'image', image: '/local/a.jpg', fit: 'cover', dim: 20 });
+    expect(changed.mock.lastCall![0].background).toEqual({
+      source: 'image',
+      image: '/local/a.jpg',
+    });
+  });
+
+  it('drops options that do not apply to the source', async () => {
+    const { form, changed } = await backgroundForm({});
+    formChange(form, { source: 'none', image: '/local/a.jpg', fit: 'contain', dim: 50 });
+    expect(changed.mock.lastCall![0].background).toEqual({ source: 'none' });
+  });
+
+  it('shows the image field only for a custom image', async () => {
+    const { form } = await backgroundForm({ background: '/local/a.jpg' });
+    const names = (form as unknown as { schema: { name: string }[] }).schema.map((s) => s.name);
+    expect(names).toContain('image');
+    expect((form as unknown as { data: { image: string } }).data.image).toBe('/local/a.jpg');
+  });
+});
+
+describe('legacy config', () => {
+  it('drops the old card-level entity keys on the next edit, not on open', async () => {
+    const { editor, changed } = await createEditor({
+      entity: 'light.light',
+      show_state: true,
+      tap_action: { action: 'more-info' },
+      widgets: [{ type: 'clock' }],
+    } as Partial<ViewAssistCardConfig>);
+    expect(changed).not.toHaveBeenCalled();
+
+    formChange(shadow(editor, 'ha-form'), { type: 'stack', gap: 12 });
+    const config = changed.mock.lastCall![0];
+    expect(config).not.toHaveProperty('entity');
+    expect(config).not.toHaveProperty('show_state');
+    expect(config).not.toHaveProperty('tap_action');
+    expect(config.widgets).toEqual([{ type: 'clock' }]);
+  });
+});

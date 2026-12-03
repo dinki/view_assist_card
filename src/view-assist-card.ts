@@ -1,0 +1,303 @@
+import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
+import { classMap } from 'lit/directives/class-map.js';
+import { property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
+import { html as staticHtml, unsafeStatic } from 'lit/static-html.js';
+import {
+  CARD_DESCRIPTION,
+  CARD_NAME,
+  CARD_TYPE,
+  CARD_VERSION,
+  DOCUMENTATION_URL,
+  EDITOR_TYPE,
+} from './const';
+import './background/background';
+import { backgroundUrl, resolveBackground } from './background/config';
+import type { ResolvedBackgroundConfig } from './background/types';
+import { ViewAssistCardEditor } from './editor/view-assist-card-editor';
+import { resolveHeader } from './header/config';
+import './header/header';
+import type { ResolvedHeaderConfig } from './header/types';
+import { getLayout, normalizeLayout, type LayoutConfig, type LayoutDefinition } from './layouts';
+import { localize } from './localize/localize';
+import type { ViewAssistCardConfig } from './types/config';
+import type {
+  HomeAssistant,
+  LovelaceCard,
+  LovelaceCardEditor,
+  LovelaceGridOptions,
+} from './types/ha';
+import { safeDefine } from './utils/define';
+import { ViewportFitController } from './utils/viewport-fit';
+import { ViewAssistController } from './viewassist/controller';
+import { getWidget, type WidgetConfig } from './widgets';
+
+const DEFAULT_GRID_OPTIONS: LovelaceGridOptions = {
+  columns: 12,
+  rows: 4,
+  min_columns: 3,
+  min_rows: 2,
+};
+
+/** Card state after validation, with layout/widget defaults applied once (stable identities). */
+interface ResolvedConfig {
+  background: ResolvedBackgroundConfig;
+  header?: ResolvedHeaderConfig;
+  layout: LayoutConfig;
+  widgets: WidgetConfig[];
+}
+
+export class ViewAssistCard extends LitElement implements LovelaceCard {
+  /* ---------- Lovelace static API ---------- */
+
+  public static getConfigElement(): LovelaceCardEditor {
+    return document.createElement(EDITOR_TYPE) as LovelaceCardEditor;
+  }
+
+  public static getStubConfig(): Omit<ViewAssistCardConfig, 'type'> {
+    return {
+      header: { weather: { position: 'left' }, timers: { position: 'right' } },
+      layout: { type: 'stack' },
+      widgets: [{ type: 'clock' }],
+    };
+  }
+
+  /* ---------- Properties ---------- */
+
+  @property({ attribute: false }) public hass?: HomeAssistant;
+
+  @property({ type: Boolean }) public preview = false;
+
+  /** Set by HA (`hui-card`): `panel` when this is the single card of a panel view. */
+  @property({ attribute: false }) public layout?: string;
+
+  @state() private _config?: ResolvedConfig;
+
+  /** Live View Assist device status (window.viewassist.config); undefined off-device. */
+  private _va = new ViewAssistController(this);
+
+  /** In a panel view (how View Assist shows the card), fill the screen below the card's top. */
+  private _fit = new ViewportFitController(this, () => this.layout === 'panel');
+
+  /* ---------- Lovelace instance API ---------- */
+
+  public setConfig(config: ViewAssistCardConfig): void {
+    if (!config || typeof config !== 'object') {
+      throw new Error('Invalid configuration');
+    }
+    if (config.widgets !== undefined && !Array.isArray(config.widgets)) {
+      throw new Error('widgets must be a list');
+    }
+
+    const layout = normalizeLayout(config.layout);
+    const widgets = (config.widgets ?? []).map((widget, index) => {
+      if (!widget || typeof widget !== 'object' || typeof widget.type !== 'string') {
+        throw new Error(`Widget ${index + 1} must have a type`);
+      }
+      const definition = getWidget(widget.type);
+      definition?.validate?.(widget);
+      return definition ? { ...definition.defaults, ...widget } : widget;
+    });
+
+    const layoutDef = getLayout(layout.type);
+    this._config = {
+      background: resolveBackground(config.background),
+      header: resolveHeader(config.header),
+      layout: layoutDef ? { ...layoutDef.defaults, ...layout } : layout,
+      widgets,
+    };
+  }
+
+  /** Legacy masonry height, in units of ~50px. */
+  public getCardSize(): number {
+    return 4;
+  }
+
+  /** Sections view grid sizing (12 column grid, 56px rows). */
+  public getGridOptions(): LovelaceGridOptions {
+    const layout = this._config && getLayout(this._config.layout.type);
+    return layout?.gridOptions ?? DEFAULT_GRID_OPTIONS;
+  }
+
+  /* ---------- Lifecycle ---------- */
+
+  protected override willUpdate(changedProps: PropertyValues): void {
+    // Same as HA's stack cards: lets CSS restore nested card styling in panel views.
+    if (changedProps.has('layout')) {
+      this.toggleAttribute('ispanel', this.layout === 'panel');
+      this._fit.schedule();
+    }
+  }
+
+  /* ---------- Render ---------- */
+
+  // No shouldUpdate filter here: re-rendering only re-binds `hass` on children, and each widget
+  // decides for itself whether that hass change matters (see VAWidget.shouldUpdate).
+  protected override render() {
+    if (!this._config || !this.hass) return nothing;
+
+    const { background, header, layout, widgets } = this._config;
+    const layoutDef = getLayout(layout.type);
+    const imageUrl = backgroundUrl(background, this._va.status);
+
+    return html`
+      <ha-card class=${classMap({ 'has-background': !!imageUrl })}>
+        <va-card-background
+          .url=${imageUrl}
+          .fit=${background.fit}
+          .dim=${background.dim}
+        ></va-card-background>
+        ${
+          header
+            ? html`<va-card-header
+                .hass=${this.hass}
+                .config=${header}
+                .va=${this._va.status}
+                .preview=${this.preview}
+              ></va-card-header>`
+            : nothing
+        }
+        <div class="body">
+          ${
+            layoutDef
+              ? this._renderLayout(layout, widgets, layoutDef)
+              : this._renderWarning('card.unknown_layout', layout.type)
+          }
+        </div>
+      </ha-card>
+    `;
+  }
+
+  private _renderLayout(
+    layout: LayoutConfig,
+    widgets: WidgetConfig[],
+    layoutDef: LayoutDefinition,
+  ) {
+    const tag = unsafeStatic(layoutDef.element);
+    return staticHtml`
+      <${tag}
+        .config=${layout}
+        .hass=${this.hass}
+        .va=${this._va.status}
+        .preview=${this.preview}
+      >
+        ${repeat(
+          widgets,
+          (_widget, index) => index,
+          (widget) => this._renderWidget(widget, layoutDef),
+        )}
+      </${tag}>
+    `;
+  }
+
+  private _renderWidget(widget: WidgetConfig, layoutDef: LayoutDefinition) {
+    const slot =
+      widget.slot && layoutDef.slots.includes(widget.slot) ? widget.slot : layoutDef.slots[0];
+    const definition = getWidget(widget.type);
+    if (!definition) {
+      return this._renderWarning('card.unknown_widget', widget.type, slot);
+    }
+    // Tags come from our own registry, never from user config, so unsafeStatic is safe here.
+    const tag = unsafeStatic(definition.element);
+    return staticHtml`
+      <${tag}
+        slot=${slot}
+        .hass=${this.hass}
+        .va=${this._va.status}
+        .preview=${this.preview}
+        .config=${widget}
+      ></${tag}>
+    `;
+  }
+
+  private _renderWarning(key: string, type: string, slot?: string) {
+    return html`
+      <ha-alert alert-type="warning" slot=${slot ?? nothing}>
+        ${localize(this.hass, key, { type })}
+      </ha-alert>
+    `;
+  }
+
+  /* ---------- Styles ---------- */
+
+  static override styles = css`
+    :host {
+      display: block;
+      height: 100%;
+    }
+    /* Measured by ViewportFitController; themes can override with --va-card-panel-height. */
+    :host([ispanel]) {
+      height: var(--va-card-panel-height, var(--va-card-viewport-height, 100%));
+    }
+    ha-card {
+      height: 100%;
+      box-sizing: border-box;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      /* Lets widgets size text with cqi units relative to the card width. (Not "size": that would
+         collapse the card to zero height in masonry views where height comes from content.) */
+      container-type: inline-size;
+    }
+    ha-card {
+      position: relative;
+    }
+    /* Light text over photos, as on View Assist dashboards; themeable. */
+    ha-card.has-background {
+      --primary-text-color: var(--va-background-text-color, #fff);
+      --secondary-text-color: var(--va-background-secondary-text-color, rgba(255, 255, 255, 0.8));
+      text-shadow: var(--va-background-text-shadow, 0 1px 3px rgba(0, 0, 0, 0.4));
+    }
+    va-card-header {
+      flex: none;
+      position: relative;
+    }
+    .body {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      /* Theme card background, captured for embedded cards' transparency (see widgets/card.ts). */
+      --va-card-base-background: var(--ha-card-background, var(--card-background-color, #fff));
+    }
+    /*
+     * A panel view squares off its card by setting --ha-card-border-radius/width/box-shadow on it,
+     * which every nested card inherits. HA stashes the theme values in --restore-card-* for
+     * nested cards (HA's stack cards do the same). Restore them for embedded cards, while our own
+     * outer card stays full-bleed.
+     */
+    :host([ispanel]) .body {
+      --ha-card-border-radius: var(--restore-card-border-radius);
+      --ha-card-border-width: var(--restore-card-border-width);
+      --ha-card-box-shadow: var(--restore-card-box-shadow);
+    }
+  `;
+}
+
+/* ---------- Registration ---------- */
+
+safeDefine(CARD_TYPE, ViewAssistCard);
+safeDefine(EDITOR_TYPE, ViewAssistCardEditor);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'view-assist-card': ViewAssistCard;
+    'view-assist-card-editor': ViewAssistCardEditor;
+  }
+}
+
+window.customCards = window.customCards ?? [];
+if (!window.customCards.some((card) => card.type === CARD_TYPE)) {
+  window.customCards.push({
+    type: CARD_TYPE,
+    name: CARD_NAME,
+    description: CARD_DESCRIPTION,
+    preview: true,
+    documentationURL: DOCUMENTATION_URL,
+  });
+}
+
+console.info(
+  `%c ${CARD_NAME.toUpperCase()} %c ${CARD_VERSION} `,
+  'color: white; background: #03a9f4; font-weight: 700;',
+  'color: #03a9f4; background: white; font-weight: 700;',
+);

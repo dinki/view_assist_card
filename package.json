@@ -1,0 +1,65 @@
+{
+  "name": "view-assist-card",
+  "version": "0.1.0",
+  "description": "Home Assistant Lovelace card distributed with the View Assist integration",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "Mark Parker",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dinki/view_assist_card.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dinki/view_assist_card/issues"
+  },
+  "homepage": "https://github.com/dinki/view_assist_card#readme",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "view-assist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run typecheck && npm run lint && rollup -c",
+    "build:only": "rollup -c",
+    "start": "rollup -c --watch --environment DEV",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "dependencies": {
+    "@mdi/js": "^7.4.47",
+    "lit": "^3.3.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-replace": "^6.0.3",
+    "@rollup/plugin-terser": "^1.0.2",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-lit": "^2.3.1",
+    "eslint-plugin-wc": "^3.1.0",
+    "globals": "^17.15.0",
+    "happy-dom": "^21.0.4",
+    "home-assistant-js-websocket": "^9.9.0",
+    "prettier": "^3.10.1",
+    "rollup": "^4.69.3",
+    "rollup-plugin-serve": "^3.0.0",
+    "tslib": "^2.9.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

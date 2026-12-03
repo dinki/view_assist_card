@@ -1,2 +1,192 @@
-# view_assist_card
-View Assist Card
+# View Assist Card
+
+A Home Assistant Lovelace card distributed with the [View Assist](https://github.com/dinki/View-Assist) integration.
+
+## Configuration
+
+```yaml
+type: custom:view-assist-card
+background:
+  source: view_assist # view_assist (default) | image | none
+  image: /local/backgrounds/kitchen.jpg # when source is image
+  fit: cover # cover | contain
+  dim: 20 # darken 0-90 %
+header:
+  weather:
+    show: true
+    entity: weather.home # optional, defaults to the View Assist device weather entity
+    position: left # left | center | right
+    tap_action: { action: more-info }
+  clock: # time only - use the clock widget for a date
+    show: true # default false
+    position: center
+    time_format: auto # auto | '12' | '24'
+    show_seconds: false
+    font_size: 2rem # optional, defaults to the header text size
+    tap_action: { action: none }
+  timers:
+    show: true
+    position: center
+    count: 2 # next 1-2 expiring timers / alarms / reminders
+    show_name: false
+    # tap_action: defaults to the device's View Assist timers view; set one to override
+  view_assist_icons: # the device's own View Assist status icons
+    show: true # default false
+    position: right
+    show_menu: true # include the menu button / open-menu items
+  status_icons:
+    - icon: mdi:microphone-off
+      attribute: muted # value in the View Assist device status (dot paths allowed)
+      position: right
+      tap_action:
+        action: perform-action
+        perform_action: switch.turn_on
+        target: { entity_id: switch.kitchen_mic }
+    - icon: mdi:hand-back-left
+      attribute: mode
+      state: hold # or a list; also state_not
+      color: amber
+layout:
+  type: stack # layout: stack  (shorthand also accepted)
+  direction: vertical # vertical | horizontal
+  align: stretch # start | center | end | stretch
+  justify: center # start | center | end | space-between | space-evenly
+  gap: 8
+widgets:
+  - type: clock
+    time_format: auto # auto (HA profile) | '12' | '24'
+    show_seconds: false
+    show_date: true
+    date_format: full # short | medium | long | full
+    language: fr # optional, defaults to your HA language
+    time_font_size: 8rem # optional: px number or CSS size (rem, em, %, vw, cqi = % of card width)
+    date_font_size: 32 # optional, 32 = 32px
+    time_font_weight: light # optional: thin | extra_light | light | regular | medium | semi_bold | bold | extra_bold | black
+    date_font_weight: medium # optional
+```
+
+All options are optional and everything can be configured in the visual editor. The header
+appears when `header:` is present (`show: false` hides it but keeps its settings).
+
+### Background
+
+By default the card shows the View Assist device's background, including rotating backgrounds,
+with a cross-fade when it changes. Set `source: image` with an `image` URL to use a different
+picture, or `source: none` for the normal theme background. Shorthand works too:
+`background: none` or `background: /local/kitchen.jpg`. While an image is shown, text switches to
+white (override with `--va-background-text-color`).
+
+### Header
+
+- **Weather**: condition icon and current temperature.
+- **Clock**: time only (no date), with its own 12/24h, seconds and font size options.
+- **Timers**: a pill with the next expiring View Assist timers, alarms and reminders. Timers count
+  down, while alarms and reminders show their time (with weekday if more than a day away). Sounding
+  timers flash. Tapping it opens the device's timers view, as set in its View Assist dashboard
+  settings (`timers`, by default `/view-assist/alarm`), unless you set a `tap_action`
+  (`action: none` turns tapping off).
+- **View Assist status icons**: the device's own status bar, exactly as on the stock View Assist
+  dashboard: mic muted, do not disturb, hold, `view:`/`entity:`/`service:` items added with
+  `view_assist.add_status_item`, and the menu. Tapping does the same as on the dashboard.
+- **Custom status icons**: shown while a View Assist device value matches. They use the same rules as
+  HA's conditional card: `state`, `state_not`, or neither (shown when on/true or a non-empty
+  list). Lists such as `status_icons` match when they contain the state.
+
+Timers, status icons and the default weather entity come from the live View Assist device data
+(`window.viewassist`). In a browser that isn't a View Assist device, set `weather.entity`
+explicitly; timers and status icons stay hidden. In the card editor preview, all status icons are
+shown so you can style them.
+
+### Home Assistant cards
+
+Any Home Assistant or custom card can be placed alongside widgets:
+
+```yaml
+widgets:
+  - type: clock
+  - type: card
+    transparency: 40 # optional 0-100, see-through card background (0 = solid)
+    card:
+      type: entities
+      entities: [light.kitchen, light.lounge]
+```
+
+In the editor, choose **Home Assistant card** from **Add widget or card** to get Home Assistant's
+own card picker and card editor (visual or code).
+
+### Layouts
+
+| Type      | Slots  | Description                                                                                                           |
+| --------- | ------ | --------------------------------------------------------------------------------------------------------------------- |
+| `stack`   | `main` | Widgets in a single column/row                                                                                        |
+| `weather` | `main` | Full-page weather: current conditions + N-day forecast (widgets sit beside the current conditions)                    |
+| `timers`  | `main` | All View Assist timers, alarms, reminders and delayed commands with countdowns and cancel buttons (widgets sit above) |
+
+Weather layout options:
+
+```yaml
+layout:
+  type: weather
+  entity: weather.home # optional, defaults to the View Assist device weather entity
+  days: 5 # 3-7, starting today
+  show_details: true # feels like, humidity, wind
+  show_hourly: false # hourly forecast to the right of the current weather
+  hours: 6 # 3-12, starting with the current hour
+```
+
+Forecasts use Home Assistant's forecast subscription: daily when the integration provides it,
+otherwise twice-daily or hourly data merged into days. The hourly strip needs a weather entity that
+provides hourly data (it is left out otherwise), lists the hours in one column (split over two when there are more than 6) and follows the 12/24-hour setting like the clock. Condition colours can be themed with
+`--va-weather-<condition>-color` (e.g. `--va-weather-sunny-color`).
+
+The weather page scales to both the width and the height left under the header, so it never runs
+off the bottom of the screen. Where the card has no fixed height (masonry views, the editor
+preview) it uses a 16:9 shape, changeable with `--va-weather-aspect-ratio`. Forecast tiles share the width equally and the row is centred; each tile is capped (by default relative to the page height) so it stays tile-shaped on very wide screens, changeable with `--va-weather-day-max-width`.
+
+Timers layout options:
+
+```yaml
+layout:
+  type: timers
+  confirm_cancel: false # ask before cancelling
+```
+
+Shows the device's timers from View Assist: ringing ones first (highlighted, with a dismiss
+button), then the soonest to go off. Each has an icon for its kind and a cancel button, which calls
+`view_assist.cancel_timer`. Interval timers ("10 minutes") show their name (or the spoken request,
+or the duration) and a live countdown. Time-based alarms and reminders ("at 7am") show their name if
+one was given, the time and the day or date. Tiles run two wide (one on narrow cards) with a capped
+height (`--va-timers-tile-max-height`), so a few timers don't stretch across the page. While they
+fit they are centred vertically; when there are more, the list starts at the top and scrolls inside
+the card, below the header. A single timer is shown as one larger tile in the centre of the screen
+(`--va-timers-single-width`, `--va-timers-single-max-height`), with the usual button size. With no
+timers, "No timers set" is shown in the centre. Colours can be themed with
+`--va-timers-<timer|alarm|reminder|command>-color` and `--va-timers-sounding-color`.
+
+### Screen height
+
+In a panel view (how View Assist shows dashboards) the card fills the screen from its top edge to
+the bottom, whether or not the Home Assistant header is shown. Themes can set a fixed height
+instead with `--va-card-panel-height`.
+
+### Widgets
+
+| Type    | Description                                                   |
+| ------- | ------------------------------------------------------------- |
+| `clock` | Digital clock and date, 12/24h, follows HA language/time zone |
+| `card`  | Any Home Assistant or custom card (`card:` holds its config)  |
+
+## Development
+
+```bash
+npm install
+npm start          # watch build served at http://<host>:5000/view_assist_card.js
+npm test
+npm run build      # minified bundle -> dist/view_assist_card.js
+VA_JS_MODULES=/config/custom_components/view_assist/js_modules npm run deploy
+```
+
+For live development, add `http://<dev-host>:5000/view_assist_card.js` as a JavaScript module
+resource in Home Assistant (Settings → Dashboards → Resources) and hard-refresh after each rebuild.
+
+See [CLAUDE.md](CLAUDE.md) for development guidelines.

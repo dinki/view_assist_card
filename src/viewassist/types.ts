@@ -1,0 +1,90 @@
+/**
+ * Shapes published by the View Assist integration's browser helper (view_assist.js) on
+ * `window.viewassist`. `config` is the device Status (devices/status.py `Status.as_dict()`), sent on
+ * the `registered` and `status_change` websocket events. Only fields used by the card are typed;
+ * everything else is reachable through `getStatusValue()` by path.
+ */
+
+export type VATimerClass = 'timer' | 'alarm' | 'reminder' | 'command';
+export type VATimerStatus = 'inactive' | 'running' | 'expired' | 'sounding' | 'snoozed';
+
+/** core/timers/typed.py `Timer.to_dict()` (datetimes arrive as ISO strings). */
+export interface VATimer {
+  id: string;
+  timer_class: VATimerClass;
+  timer_type?: 'time' | 'interval';
+  name?: string | null;
+  status: VATimerStatus;
+  timer_info?: {
+    /** The interval requested (typed.py TimerInfo). */
+    days?: number;
+    hours?: number;
+    minutes?: number;
+    seconds?: number;
+    expires_at?: string;
+    is_interval?: boolean;
+    /** Spoken request, normalised (e.g. "10 minutes"); the stock VA view uses it as a name. */
+    normalised_sentence?: string;
+  } | null;
+}
+
+/** typed.py DisplayConfig / DashboardConfig / DefaultConfig (subset). */
+export interface VADeviceConfig {
+  core?: { mic_device?: string | null; mediaplayer_device?: string | null };
+  default?: { weather_entity?: string | null };
+  dashboard?: {
+    /** Dashboard base path, e.g. `/view-assist`. */
+    dashboard?: string | null;
+    home?: string | null;
+    timers?: string | null;
+    display_settings?: {
+      /** `menu_disabled` | `menu_enabled_button_visible` | `menu_enabled_button_hidden`. */
+      menu_config?: string | null;
+      time_format?: 'hour_12' | 'hour_24' | null;
+      status_icons_size?: string | null;
+    };
+  };
+}
+
+export interface VAStatus {
+  is_mimic?: boolean;
+  entity_id?: string | null;
+  muted?: boolean;
+  do_not_disturb?: boolean;
+  mode?: string;
+  /** Items for the status bar, already in display order (devices/menu.py). */
+  status_icons?: string[] | null;
+  /** Extra items shown while the menu is open. */
+  menu_items?: string[] | null;
+  menu_active?: boolean;
+  current_path?: string | null;
+  /** Current background image URL (rotates; devices/background.py). */
+  background?: string | null;
+  timers?: VATimer[] | null;
+  config?: VADeviceConfig | null;
+  [key: string]: unknown;
+}
+
+/** The `VAData` instance view_assist.js assigns to `window.viewassist`. */
+export interface VAGlobal {
+  config?: VAStatus;
+  server_time_delta?: number;
+  browser_id?: string;
+  registered?: boolean;
+}
+
+declare global {
+  interface Window {
+    viewassist?: VAGlobal;
+  }
+}
+
+/** Read a value from the status by dot path, e.g. `config.default.weather_entity`. */
+export function getStatusValue(status: VAStatus | undefined, path: string): unknown {
+  let node: unknown = status;
+  for (const part of path.split('.')) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string, unknown>)[part];
+  }
+  return node;
+}

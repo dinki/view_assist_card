@@ -1,0 +1,227 @@
+{
+  "common": {
+    "font_weights": {
+      "thin": "Thin",
+      "extra_light": "Extra light",
+      "light": "Light",
+      "regular": "Regular",
+      "medium": "Medium",
+      "semi_bold": "Semi bold",
+      "bold": "Bold",
+      "extra_bold": "Extra bold",
+      "black": "Black"
+    }
+  },
+  "card": {
+    "unknown_layout": "Unknown layout: {type}",
+    "unknown_widget": "Unknown widget: {type}"
+  },
+  "editor": {
+    "tabs": {
+      "header": "Header",
+      "layout": "Layout",
+      "background": "Background"
+    },
+    "layout_type": "Layout type",
+    "widgets": "Widgets & cards",
+    "add_widget": "Add widget or card",
+    "no_widgets": "No widgets or cards yet. Add one below.",
+    "edit": "Edit",
+    "remove": "Remove",
+    "move_up": "Move up",
+    "move_down": "Move down",
+    "back": "Back",
+    "slot": "Position",
+    "header": {
+      "weather": "Weather",
+      "clock": "Clock",
+      "timers": "Timers, alarms & reminders",
+      "view_assist_icons": "View Assist status icons",
+      "status_icons": "Custom status icons",
+      "status_icon": "Status icon",
+      "no_status_icons": "No status icons.",
+      "add_status_icon": "Add status icon",
+      "positions": {
+        "left": "Left",
+        "center": "Middle",
+        "right": "Right"
+      },
+      "fields": {
+        "show_header": "Show header",
+        "show": "Show",
+        "entity": "Weather entity",
+        "position": "Position",
+        "tap_action": "Tap action",
+        "count": "Number to show",
+        "show_name": "Show names",
+        "icon": "Icon",
+        "name": "Name",
+        "attribute": "View Assist value",
+        "state": "Show when equal to",
+        "state_not": "Show when not equal to",
+        "color": "Colour",
+        "time_format": "Time format",
+        "show_seconds": "Show seconds",
+        "font_size": "Font size",
+        "show_menu": "Include menu"
+      },
+      "helpers": {
+        "entity": "Leave empty to use the View Assist device's weather entity.",
+        "count": "The next timers, alarms or reminders due to expire.",
+        "attribute": "Pick a value or type a path into the View Assist device status, e.g. config.default.mode.",
+        "state": "Leave both conditions empty to show when the value is on, or the list is not empty. Lists match when they contain the value.",
+        "time_format": "Automatic follows the View Assist device setting, then your Home Assistant profile.",
+        "font_size": "e.g. 24px, 2rem or 6cqi. Leave empty to match the header.",
+        "show_menu": "Shows the View Assist menu button and, while the menu is open, its items - per the device's menu settings."
+      },
+      "time_formats": {
+        "auto": "Automatic",
+        "12": "12 hour",
+        "24": "24 hour"
+      }
+    },
+    "background": {
+      "fields": {
+        "source": "Background",
+        "image": "Image URL",
+        "fit": "Fit",
+        "dim": "Dim"
+      },
+      "helpers": {
+        "source": "View Assist uses this device's background, including rotating images.",
+        "image": "For example /local/backgrounds/kitchen.jpg or a full https:// URL.",
+        "dim": "Darkens the image so text stays readable."
+      },
+      "options": {
+        "source": {
+          "view_assist": "View Assist background",
+          "image": "Custom image",
+          "none": "None (theme background)"
+        },
+        "fit": {
+          "cover": "Fill (crop to fit)",
+          "contain": "Fit (show whole image)"
+        }
+      }
+    }
+  },
+  "layouts": {
+    "stack": {
+      "name": "Stack",
+      "fields": {
+        "direction": "Direction",
+        "gap": "Spacing",
+        "align": "Alignment",
+        "justify": "Distribution"
+      },
+      "options": {
+        "direction": {
+          "vertical": "Vertical",
+          "horizontal": "Horizontal"
+        },
+        "align": {
+          "start": "Start",
+          "center": "Center",
+          "end": "End",
+          "stretch": "Stretch"
+        },
+        "justify": {
+          "start": "Start",
+          "center": "Center",
+          "end": "End",
+          "space-between": "Space between",
+          "space-evenly": "Space evenly"
+        }
+      }
+    },
+    "weather": {
+      "name": "Weather",
+      "no_entity": "Choose a weather entity, or set one on the View Assist device.",
+      "entity_not_found": "Weather entity not available: {entity}",
+      "feels_like": "Feels like",
+      "humidity": "Humidity",
+      "wind": "Wind",
+      "high": "H",
+      "low": "L",
+      "fields": {
+        "entity": "Weather entity",
+        "days": "Forecast days",
+        "show_details": "Show details",
+        "show_hourly": "Show hourly forecast",
+        "hours": "Hours"
+      },
+      "helpers": {
+        "entity": "Leave empty to use the View Assist device's weather entity.",
+        "show_details": "Feels like, humidity and wind.",
+        "show_hourly": "Shown to the right of the current weather, if the weather entity provides hourly data."
+      }
+    },
+    "timers": {
+      "name": "Timers",
+      "empty": "No timers set",
+      "sounding": "Sounding",
+      "snoozed": "Snoozed",
+      "cancel": "Cancel",
+      "dismiss": "Dismiss",
+      "days": "{days}d",
+      "classes": {
+        "timer": "Timer",
+        "alarm": "Alarm",
+        "reminder": "Reminder",
+        "command": "Delayed command"
+      },
+      "fields": {
+        "confirm_cancel": "Confirm before cancelling"
+      }
+    }
+  },
+  "widgets": {
+    "clock": {
+      "name": "Clock",
+      "fields": {
+        "time_format": "Time format",
+        "show_seconds": "Show seconds",
+        "show_date": "Show date",
+        "date_format": "Date format",
+        "language": "Language",
+        "time_font_size": "Time font size",
+        "date_font_size": "Date font size",
+        "time_font_weight": "Time font weight",
+        "date_font_weight": "Date font weight"
+      },
+      "helpers": {
+        "time_format": "Automatic follows the View Assist device setting, then your Home Assistant profile.",
+        "language": "Leave empty to use your Home Assistant language.",
+        "time_font_size": "e.g. 96px, 6rem or 20cqi (% of card width). Leave empty to scale with the card."
+      },
+      "options": {
+        "time_format": {
+          "auto": "Automatic",
+          "12": "12 hour",
+          "24": "24 hour"
+        },
+        "date_format": {
+          "short": "Short",
+          "medium": "Medium",
+          "long": "Long",
+          "full": "Full (with weekday)"
+        }
+      }
+    },
+    "card": {
+      "name": "Home Assistant card",
+      "not_selected": "No card selected",
+      "choose": "Choose a card",
+      "change_type": "Change card type",
+      "show_code": "Show code editor",
+      "show_visual": "Show visual editor",
+      "loading": "Loading the Home Assistant card editor…",
+      "fields": {
+        "transparency": "Transparency"
+      },
+      "helpers": {
+        "transparency": "Makes the card background see-through, e.g. over the View Assist background. Text and icons stay solid."
+      }
+    }
+  }
+}

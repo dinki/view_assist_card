@@ -1,0 +1,398 @@
+# View Assist Card – Development Guidelines
+
+A Home Assistant Lovelace custom card written in TypeScript + Lit, bundled into a single minified
+ES module (`dist/view_assist_card.js`) that ships inside the View Assist integration
+(`custom_components/view_assist/js_modules/`).
+
+The design standard is the **Home Assistant frontend itself** (`home-assistant/frontend`, mainly
+`src/panels/lovelace/cards/` and `src/panels/lovelace/editor/config-elements/`). When unsure how
+something should look or behave, copy the approach of a core card such as `hui-tile-card`,
+`hui-entity-card` or `hui-button-card`. Do not use other custom cards as the reference.
+
+## Commands
+
+| Command                     | Purpose                                                                                   |
+| --------------------------- | ----------------------------------------------------------------------------------------- |
+| `npm start`                 | Watch build (unminified + sourcemaps), served at `http://<host>:5000/view_assist_card.js` |
+| `npm run build`             | typecheck → lint → minified production bundle in `dist/`                                  |
+| `npm run build:only`        | Production bundle without checks                                                          |
+| `npm test`                  | Vitest unit tests (happy-dom)                                                             |
+| `npm run typecheck`         | `tsc --noEmit`                                                                            |
+| `npm run lint` / `lint:fix` | ESLint (typescript-eslint, lit, wc)                                                       |
+| `npm run format`            | Prettier                                                                                  |
+| `npm run deploy`            | Copy the bundle to `$VA_JS_MODULES` (a View Assist `js_modules` folder)                   |
+
+**Before calling any task done:** `npm run format && npm test && npm run build` must all pass.
+Report failures honestly; never disable a lint rule or test to get green without saying so.
+
+## Project layout
+
+```
+src/
+  view-assist-card.ts         Entry point: card (renders header + layout + widgets), registration
+  background/
+    types.ts, config.ts       Background options, shorthand, validation, backgroundUrl()
+    background.ts             <va-card-background>: cross-fading <img> layers + dim overlay
+  header/
+    types.ts                  Header config types, defaults, STATUS_ATTRIBUTES suggestions
+    config.ts                 resolveHeader(): validate + apply defaults
+    header.ts                 <va-card-header>: left/center/right zones, status icons
+    weather.ts, clock.ts,     Header items with their own update logic
+    timers.ts
+    status-icons.ts           Status icon conditions + HA colour names
+  viewassist/
+    types.ts                  window.viewassist shapes (VAStatus, VATimer), getStatusValue()
+    store.ts                  Shared watcher for window.viewassist.config
+    controller.ts             ViewAssistController (Lit reactive controller)
+    timers.ts                 Upcoming timer selection + countdown formatting
+    status-items.ts           VA status bar items (status_icons/menu) -> icons + actions
+  layouts/
+    index.ts                  Layout registry, normalizeLayout(), DEFAULT_LAYOUT
+    types.ts                  LayoutConfig, LayoutDefinition
+    base-layout.ts            VALayout base element + defineLayout()
+    <name>.ts                 One file per layout (stack.ts, weather.ts, timers.ts)
+  widgets/
+    index.ts                  Widget registry
+    types.ts                  WidgetConfig, WidgetDefinition
+    base-widget.ts            VAWidget base element + defineWidget()
+    <name>.ts                 One file per widget (e.g. clock.ts)
+    card.ts                   Built-in `card` item: embeds any HA/custom card
+  editor/
+    view-assist-card-editor.ts  Main editor: Header / Layout / Background tabs; sub-editors
+    background-editor.ts      Background tab form
+    header-editor.ts          Header form (weather/timers expandables) + status icon list
+    status-icon-editor.ts     One status icon's options (sub-editor)
+    widget-list.ts            Add / reorder / remove / open widgets
+    widget-editor.ts          One widget's options (sub-editor)
+    card-item-editor.ts       Embedded card: HA card picker + HA card element editor
+    item-list.ts              Reusable list rows (move/edit/remove) + moveItem()
+    sub-editor-header.ts      Back arrow + title shared by sub-editors
+    tabs.ts                   <va-card-editor-tabs> accessible tab bar
+    events.ts, styles.ts      Editor-internal event types, shared editor styles
+  const.ts                    Tag names, card metadata, version (__CARD_VERSION__ from package.json)
+  types/ha.ts                 Minimal HA frontend types (mirrors home-assistant/frontend)
+  types/config.ts             Card config interface
+  localize/                   localize()/scopedLocalize() + languages/*.json
+  utils/                      fireEvent, safeDefine, hasConfigOrEntitiesChanged, loadHaComponents,
+                              datetime (locale/12-24h/time zone), config (stripEmpty/stripDefaults),
+                              css (isCssSize/cssSize, FONT_WEIGHTS/cssFontWeight), clock (ClockController/renderTimeParts),
+                              action (fireTapAction/hasAction/activateOnKey)
+test/                         Vitest specs + mock hass helpers
+scripts/deploy.mjs            Copy bundle into View Assist
+```
+
+## Architecture: header, layouts and widgets
+
+```yaml
+type: custom:view-assist-card
+header: # omit (or show: false) for no header
+  weather: { position: left } # entity defaults to the VA device weather entity
+  timers: { position: center, count: 2 }
+  status_icons:
+    - icon: mdi:microphone-off
+      attribute: muted # dot path into window.viewassist.config
+      position: right
+      tap_action: { action: perform-action, perform_action: ... }
+layout: # or shorthand `layout: stack`
+  type: stack
+  direction: vertical
+widgets:
+  - type: clock
+    time_format: '24'
+    slot: main # optional, defaults to the layout's first slot
+```
+
+- **Card** (`view-assist-card.ts`): validates config, merges each widget's and the layout's
+  `defaults` **once in `setConfig`** (so config object identities stay stable across `hass`
+  updates), then renders `<layout-element>` with every widget element as a light-DOM child carrying
+  `slot="<slot>"`. Unknown layout/widget types render an `ha-alert` and never throw.
+- **Layout** = a definition (`LayoutDefinition`) + an element extending `VALayout`. It arranges its
+  named `<slot>`s and never knows which widgets it holds. It receives `config`, `hass` and `va`.
+  Structural layouts (stack) ignore `hass`. Content layouts (weather) override `entities` so only
+  those entities trigger a re-render, and they own any subscriptions (unsubscribe on disconnect and
+  on entity change).
+- **Timers layout** lists `listedTimers()` (active + expired, ringing first) from `va.timers`. It
+  re-renders on `va`/locale changes only (`entities` is `[]`), and ticks on server-second
+  boundaries only while something counts down (every minute while only day/time labels show).
+  Interval timers (`isIntervalTimer`: VA `timer_type`, then class) show name/request/duration +
+  countdown; time-based ones show name (only if set) + time + day. The kind is the icon only,
+  never text. Tiles are two wide with a capped height and never stretch to fill the page. Cancel/dismiss goes through `fireTapAction` with
+  `view_assist.cancel_timer` (as the stock VA timers view), and the tile is dimmed until VA drops
+  it. Full-page layouts that may overflow scroll inside their size-container host, so the card
+  header stays put.
+- **Weather data**: forecasts come only from `weather/subscribe_forecast` (HA 2024.3+), never
+  the removed `forecast` attribute. Pick the type from `supported_features` (daily → twice_daily →
+  hourly) and normalise with `toForecastDays()` (`utils/weather.ts`). The optional hourly strip
+  is a second `hourly` subscription, shared with the day forecast when hourly is the only type. Condition icons and colours
+  live there too, and the weather entity defaults to the VA device's `weather_entity`.
+- **Widget** = a definition (`WidgetDefinition`) + an element extending `VAWidget`. It receives
+  `hass` + `config` (defaults applied) and is self-contained: own styles, timers, formatting.
+  `VAWidget.shouldUpdate` skips `hass` updates unless an entity from the widget's `entities` getter
+  changed (or locale/theme/connection did). The card re-renders on every `hass`, which is cheap
+  because it only re-binds properties.
+- **Header** (`src/header/`) is fixed card chrome, not a widget. `resolveHeader()` validates and
+  applies defaults in `setConfig`. Each item (weather, clock, timers, each status icon) has a `position`
+  (`left` | `center` | `right`). Within a zone the order is weather, clock, timers, custom status
+  icons (config order), then View Assist status icons. The grid is `1fr auto 1fr` so the center zone stays centred. New header items
+  follow the same pattern: config + defaults in `types.ts`, validation in `config.ts`, an element
+  or render block, an expandable in `header-editor.ts`, and `editor.header.*` strings.
+- New header items default to `show: false` so existing headers don't change. Logic shared with
+  a widget (e.g. the header clock and clock widget both use `ClockController` +
+  `formatTimeParts`) lives in `utils/`, never duplicated. The header clock is time-only by design;
+  the date belongs to the clock widget.
+- **Background** (`src/background/`) is card-wide. `source: view_assist` (default) follows the VA
+  device `background` status value, so rotation is picked up through the VA store. `image` uses a
+  custom URL and `none` uses the theme card background. Images render as `<img>` layers behind the
+  header/body, never via CSS `url()`, so config never reaches CSS. While an image is shown, the card
+  switches `--primary/secondary-text-color` to light values (`--va-background-text-color` etc.),
+  and all card text must use those variables to stay readable.
+- **Embedded HA cards** are items in the same `widgets:` list with `type: card` and
+  `card: <any card config>`, so slots, ordering and the add menu work identically. The item renders
+  through HA's `loadCardHelpers().createCardElement()` (core, custom and error cards), forwards
+  every `hass` (the inner card filters itself), rebuilds only when `card` changes or on
+  `ll-rebuild`, and passes `preview`. Its editor is HA's own `hui-card-picker` /
+  `hui-card-element-editor`, as in HA's stack card editor. These fire `config-changed`, which must
+  be stopped inside our editor and re-emitted (`widget-config-changed`), or HA would treat it as
+  this card's config. `loadHaComponents()` loads them via the vertical-stack editor. The main
+  editor accepts and forwards `lovelace`.
+- **Panel views** (how View Assist dashboards host this card) square off their card by setting
+  `--ha-card-border-radius` / `--ha-card-border-width` / `--ha-card-box-shadow` on it, which every
+  nested card inherits. HA stashes the theme values in `--restore-card-*`. Like HA's stack cards,
+  we track the `layout` property HA sets, reflect `ispanel`, and restore those variables on
+  `.body` only. Anything that hosts nested cards must sit inside `.body`.
+- Panel views give the card only a `min-height` (and `--header-height` stays 56px even when the
+  header is hidden), so `height: 100%` never resolves. `ViewportFitController`
+  (`utils/viewport-fit.ts`) measures the card's top and sets `--va-card-viewport-height` in panel
+  views, so the card fills the screen exactly and `.body` is the height left under our header.
+- Full-page layouts (weather) are `container-type: size` on their host with an `aspect-ratio`
+  fallback for content-sized cards, and size everything as `min(Xcqw, Ycqh)` so they fit both
+  dimensions. Keep a rough cqh height budget in a comment and give slotted widgets height-aware
+  values for their `--va-*` size variables.
+- Embedded card `transparency` (0-100) only overrides that card's `--ha-card-background`. It uses a
+  `color-mix()` of `--va-card-base-background`, which `.body` captures from the theme, because a
+  custom property can't reference its own inherited value. Text, border and shadow are untouched.
+- **Definitions drive the editor.** `schema(t, config)` returns an ha-form schema (it can be
+  conditional on current config), `stub` is what "Add widget" inserts, `validate()` throws for
+  `setConfig`, and `describe()` gives the summary line in the widget list. The editor has no
+  per-widget code.
+- Element tags: `va-card-layout-<name>`, `va-card-widget-<name>`, `va-card-<editor-part>`.
+
+### View Assist device data (`src/viewassist/`)
+
+- Source of truth is `window.viewassist.config`, which View Assist's `view_assist.js` sets from the
+  `registered` / `status_change` websocket events. It is the device `Status.as_dict()`
+  (`devices/status.py`): `muted`, `do_not_disturb`, `mode`, `timers`, `status_icons`, ... and
+  `config.{core,dashboard,default}`.
+- VA replaces the object on every change but dispatches no event, so `store.ts` runs **one** shared
+  1 s interval comparing references, and notifies subscribers. Use `ViewAssistController` in
+  elements and never read `window.viewassist` directly in render code. If VA later dispatches an
+  event, add a listener in `store.ts` only.
+- The card owns one controller and passes `va` down to the header and every widget (`VAWidget.va`).
+  `va` is `undefined` off-device (desktop, editor), so everything must render sensibly without it.
+- Timers: datetimes are ISO strings. Apply `server_time_delta` (`getServerTimeDelta()`) to
+  countdowns. Statuses `running` / `snoozed` / `sounding` count as active.
+- Header timers pill: with no `tap_action` it navigates to the device's timers view
+  (`config.dashboard.timers`, a full path; add a missing leading `/` as VA does). Off-device
+  it isn't tappable.
+- Time format `auto` precedence: VA device `display_settings.time_format` (`hour_12`/`hour_24`) →
+  HA profile → language (`resolveHourCycle(..., deviceFormat)`).
+- **Two kinds of header status icons.** `status_icons` holds user-defined icons with conditions
+  on VA values. `view_assist_icons` shows the device's own status bar (`status_icons` +
+  `menu_items` from VA). `status-items.ts` must stay behaviour-compatible with the stock VA
+  dashboard (`status_icons_content` + item templates in VA's dashboard.yaml): same system item
+  names, icons and services, the `view:`/`entity:`/`service:` formats, current-view hiding, and menu
+  order. When VA adds items there, add them here too.
+- Type only the VA fields we use in `viewassist/types.ts`, and keep comments pointing at the Python
+  source of each shape.
+
+### Adding a widget
+
+1. Create `src/widgets/<name>.ts` (use `clock.ts` as the template) with:
+   - a `<Name>WidgetConfig extends WidgetConfig` interface with `type: '<name>'`,
+   - a class extending `VAWidget<<Name>WidgetConfig>`,
+   - `export const <name>Widget = defineWidget(...)` with `type`, `element`
+     (`va-card-widget-<name>`), `icon`, `defaults`, `stub`, `schema` and optionally `validate` and
+     `describe`.
+2. Add it to `WIDGET_LIST` in `src/widgets/index.ts`.
+3. Add `widgets.<name>.{name, fields.*, helpers.*, options.*}` to `en.json`.
+4. If it shows entities, override `entities` and use `hass.formatEntityState()`. For View Assist
+   device data, read `this.va`.
+5. Add `test/<name>.test.ts`.
+
+Adding a layout works the same way in `src/layouts/` (`defineLayout`, `LAYOUT_LIST`,
+`layouts.<name>.*` strings), declaring its `slots` and optional `gridOptions`.
+
+### Options conventions
+
+- `snake_case` option keys, like HA.
+- Every option has a default in `defaults`. The editor shows defaults and writes back only values
+  that differ (`stripDefaults`), so YAML stays minimal.
+- Select options are string values, localised via `options.<field>.<value>`.
+- Size options (`*_font_size`, etc.) accept a number (px) or a CSS length (`6rem`, `20cqi`).
+  Validate with `isCssSize` and apply with `cssSize()` through `styleMap`. When unset, fall back to
+  the widget's responsive CSS default. Editor fields for sizes are `text` selectors with an
+  examples helper.
+- Font weight options use the named weights in `FONT_WEIGHTS` (`light`, `bold`, ...), never raw
+  numbers. Validate with `isFontWeight`, apply with `cssFontWeight()`, and build the editor
+  dropdown with `fontWeightSelector(common)`. Its labels come from `common.font_weights.*`.
+- Text styling fields go one row per text element (a `grid` holding that element's size + weight),
+  so the editor reads as "time: size | weight", then "date: size | weight".
+- Strings shared across widgets live under `common.*`. `schema(t, config, common)` gets a
+  translator for them.
+- Validate in `validate()` with a clear `"<widget>: <field> must be ..."` message.
+- Fields that only apply to some choices are hidden in the editor (conditional schema) and dropped
+  from the saved config when they stop applying.
+- Conditions on values mirror HA's conditional card: `state` (value or list), `state_not`, or
+  neither (truthy). Compare as strings, since YAML and VA may differ in types.
+- Positions are `left` | `center` | `right` (labels "Left / Middle / Right").
+- Tap actions use HA's `ActionConfig` and `ui_action` selector and are dispatched with
+  `fireTapAction()`. Never perform them while `preview` is set.
+
+## Deployment with View Assist
+
+- Output must remain **one self-contained ES module** (`inlineDynamicImports`, no chunks, no
+  external CDN imports). View Assist serves `js_modules/` at `/view_assist/js/` and registers each
+  file as a Lovelace resource from the `JSMODULES` list in `const.py`
+  (`{"name", "filename", "version"}`), using the version as a cache-buster.
+- When releasing: bump `package.json` version, build, copy `dist/view_assist_card.js` into
+  `js_modules/`, and bump the matching `version` in `JSMODULES`.
+- The file may be loaded twice (manual resource + View Assist, or stale cache). All element
+  registration goes through `safeDefine()` and the `window.customCards` push is guarded. Never use
+  `@customElement` or bare `customElements.define`.
+- Target devices are often low-powered wall tablets / Android displays running the View Assist
+  Companion App or Fully Kiosk. Keep the bundle small and rendering cheap.
+- **First paint must be final.** Cards are created or re-attached when the device switches view,
+  and on slow tablets anything that arrives a frame or a round trip later is visibly "building".
+  Do the work before the first render where possible: seed state in `willUpdate` (not
+  `updated`/`firstUpdated`), keep page-level caches of async data (forecast cache in
+  `utils/weather.ts`, loaded background URLs, last panel height), keep data on re-attach instead
+  of clearing it, and hold the space of anything still loading with placeholders so nothing
+  reflows when it arrives.
+
+## Coding standards
+
+### TypeScript
+
+- `strict` mode, no `any` (use `unknown` + narrowing). `import type` for type-only imports
+  (`verbatimModuleSyntax` is on).
+- Lit decorators use `experimentalDecorators` + `useDefineForClassFields: false` – same as the HA
+  frontend. Don't switch decorator modes.
+- Types for HA objects live in `src/types/ha.ts` and mirror the HA frontend names and shapes. Add
+  only what is used. Do **not** add `custom-card-helpers` (unmaintained, out of date with HA).
+- `home-assistant-js-websocket` is a dev dependency used for types only.
+
+### Card contract (as HA core cards)
+
+- `setConfig(config)` validates and **throws** an `Error` on invalid config. HA renders that as an
+  error card. Apply defaults there, never mutate the incoming object.
+- Implement `getCardSize()` (masonry) **and** `getGridOptions()` (sections view, 12-column grid).
+- `static getConfigElement()` returns the editor; `static getStubConfig(hass)` returns a sensible
+  working config (where a widget needs an entity, pick one from the user's real entities).
+- `hass` is `@property({ attribute: false })`; internal state is `@state()` and `_`-prefixed.
+- `hass` changes on every state change in the system. Widgets must not re-render for unrelated
+  entities: list rendered entities in the `entities` getter (see Architecture).
+- Handle missing or unavailable entities gracefully (`<ha-alert alert-type="warning">`). Never
+  throw from `render()`.
+- Never throw from a widget's `render()`. Bad or missing data renders a fallback.
+- Respect `preview`: no side effects (actions, service calls) while previewing in the editor.
+
+### Rendering & HA building blocks
+
+- Wrap output in `<ha-card>`. Reuse HA elements rather than reimplementing them: `ha-state-icon`,
+  `ha-icon`, `ha-alert`, `ha-form`, `ha-button`, `ha-tile-*` etc. These are HA internals and are
+  lazy-loaded. Only use elements a core card already uses, and degrade gracefully if one is undefined.
+- Display state with `hass.formatEntityState()` / `formatEntityAttributeValue()`, never raw
+  `stateObj.state`, so units, translations and number formatting match HA.
+- Dates/times: use `Intl` with the HA language (`hass.locale.language`), the HA 12/24h profile
+  setting and the HA time-zone setting via `utils/datetime.ts`. Never hand-format dates. Cache
+  `Intl.DateTimeFormat` instances.
+- Actions (for interactive widgets): support `tap_action` / `hold_action` (and `double_tap_action` if needed) with the standard
+  HA `ActionConfig` shape and dispatch `hass-action`. HA performs the action, so don't call services
+  directly for standard actions. Interactive elements need `role="button"`, `tabindex="0"` and
+  Enter/Space handling.
+
+### Styling
+
+- Styles only via `static styles = css` tagged templates. No inline style strings except dynamic
+  values via `styleMap`. Subclasses compose with `[Base.styles, css...]`.
+- Use HA theme variables (`--primary-text-color`, `--secondary-text-color`, `--primary-color`,
+  `--ha-card-*`, `--ha-font-size-*`, `--state-icon-color`, ...) so every theme and dark mode work.
+  No hard-coded colours.
+- Expose sizing knobs as custom properties with HA-variable fallbacks (`--va-card-*` for the card and
+  layouts, `--va-<widget>-*` for widgets), so View Assist dashboards/themes can scale for large
+  displays.
+- `ha-card` is an inline-size container: size widget text with `cqi` units inside `clamp()` so it
+  scales with the card. Don't put `container-type: size` on `ha-card`, because it collapses masonry cards (full-page layouts use it on their own host, with an `aspect-ratio` fallback).
+- The card should fill its grid cell (`:host { height: 100% }` in sections view) and handle text
+  overflow (ellipsis) instead of breaking layout.
+
+### Editor
+
+- The main editor is tabbed: **Header** (header options + status icons), **Layout** (layout
+  options + widgets, since widgets are placed into the layout) and **Background**. Layout is the default tab. New
+  top-level areas get their own tab, and options go in the tab they configure. Sub-editors replace
+  the tabbed view, and the selected tab is kept so "back" returns to it.
+- Tabs use our own `va-card-editor-tabs` (WAI-ARIA tabs pattern, HA theme variables), not HA's tab
+  element, whose implementation has changed between releases.
+
+- Build editors with HA's `<ha-form>` and a **declarative schema** from the definition using HA selectors (`entity`, `icon`,
+  `ui_action`, `boolean`, `number`, `select`, …), like core card editors. Use `grid` and
+  `expandable` schema types for grouping. Write custom form controls only when no selector fits.
+- Call `loadHaComponents()` on connect so `ha-form` exists even if no core editor has been opened.
+- On change, fire `config-changed` with a **new** config object and strip empty/cleared keys so the
+  YAML stays minimal. Stop propagation of the inner `value-changed`.
+- Labels and helpers come from `localize()`: `editor.*` for card-level fields,
+  `widgets.<type>.fields.*` / `helpers.*` and `layouts.<type>.fields.*` for definitions. Helpers
+  are optional and looked up with `tryLocalize`.
+- Only use HA elements that have been stable for a long time (`ha-form`, `ha-icon-button`,
+  `ha-svg-icon`, `ha-alert`). The exceptions are `hui-card-picker` / `hui-card-element-editor` for
+  embedded cards: there is no alternative, and they are the de-facto API for stack-style custom
+  cards. Use only their documented-by-usage surface (`hass`, `lovelace`, `value`, `toggleMode()`,
+  `config-changed`, `GUImode-changed`). Prefer an ha-form `select` over `ha-select`/`ha-button-menu`, whose
+  APIs change between HA releases.
+- Icons come from `@mdi/js` paths (tree-shaken), as in HA core.
+
+### Localisation
+
+- All user-facing strings go through `localize(hass, key, values)` (or `scopedLocalize` in
+  definitions). English in
+  `src/localize/languages/en.json` is the source of truth. New languages are added as JSON and
+  imported in `localize.ts`. Placeholders use `{name}`.
+- Exception: `setConfig` errors (no `hass` available) are English.
+
+### Events & utilities
+
+- Dispatch events with `fireEvent()` (bubbles + composed), and declare new event detail types in
+  the global `HASSDomEvents` interface.
+- Clean up timers/listeners in `disconnectedCallback`. Cards are frequently detached and re-attached
+  by HA.
+
+### Testing
+
+- Every behaviour change needs a Vitest spec in `test/`. Use `mockHass()` / `mockEntity()` from
+  `test/helpers.ts`. Test config validation, rendering of each option, `shouldUpdate` filtering,
+  timers (with `vi.useFakeTimers`), and editor `config-changed` output.
+- Make time-based tests deterministic: fake system time, plus `time_zone: 'server'` in the mock
+  locale (the mock server zone is UTC). Test at least one non-English locale.
+- HA's own elements (`ha-card`, `ha-form`, …) are not defined in tests. Assert on our DOM and
+  events, not on their internals.
+- View Assist data in tests: set `window.viewassist = { config: {...}, server_time_delta }` and
+  advance fake timers by `POLL_INTERVAL_MS` to propagate changes. Reset it in `afterEach`.
+
+### Dependencies
+
+- Runtime dependencies are limited to `lit` and `@mdi/js` (plus small, tree-shakable libs when strongly
+  justified). Everything else is a devDependency. Check bundle size after adding anything.
+- TypeScript is pinned to 6.0.x because `typescript-eslint` doesn't yet support TS 7.
+
+### Style & workflow
+
+- Prettier (100 cols, single quotes, trailing commas) and ESLint are authoritative. Don't
+  hand-format against them.
+- Keep files focused: one element per file (one layout/widget per file), shared logic in `utils/`.
+- Comment the _why_ (HA quirks, View Assist constraints), not the obvious _what_.
+- Git: `origin` is the working fork (`msp1974/view_assist_card`), `upstream` is the project repo
+  (`dinki/view_assist_card`). Work on branches from `main` and raise PRs to upstream; keep `main`
+  in step with `upstream/main`.
+- Don't commit, tag or publish unless asked. Commit messages are imperative and scoped
+  (e.g. `card: add hold action support`).

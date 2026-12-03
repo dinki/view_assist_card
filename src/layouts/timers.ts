@@ -1,0 +1,600 @@
+import {
+  mdiAlarm,
+  mdiAlarmSnooze,
+  mdiBellOff,
+  mdiBellOutline,
+  mdiBellRing,
+  mdiClose,
+  mdiTimerCogOutline,
+  mdiTimerOffOutline,
+  mdiTimerOutline,
+} from '@mdi/js';
+import { css, html, nothing, type PropertyValues } from 'lit';
+import { state } from 'lit/decorators.js';
+import { classMap } from 'lit/directives/class-map.js';
+import { repeat } from 'lit/directives/repeat.js';
+import { localize } from '../localize/localize';
+import type { PerformActionConfig } from '../types/ha';
+import { fireTapAction } from '../utils/action';
+import {
+  dayKey,
+  getDateTimeFormat,
+  resolveHourCycle,
+  resolveLanguage,
+  resolveTimeZone,
+} from '../utils/datetime';
+import { getServerTimeDelta } from '../viewassist/store';
+import {
+  formatCountdown,
+  isIntervalTimer,
+  isRinging,
+  listedTimers,
+  timerExpiry,
+  timerName,
+} from '../viewassist/timers';
+import type { VATimer, VATimerClass } from '../viewassist/types';
+import { VALayout, defineLayout } from './base-layout';
+import type { LayoutConfig } from './types';
+
+const DAY_MS = 86_400_000;
+
+export interface TimersLayoutConfig extends LayoutConfig {
+  type: 'timers';
+  /** Ask before cancelling (HA's confirmation dialog). */
+  confirm_cancel?: boolean;
+}
+
+const CLASS_ICONS: Record<VATimerClass, string> = {
+  timer: mdiTimerOutline,
+  alarm: mdiAlarm,
+  reminder: mdiBellOutline,
+  command: mdiTimerCogOutline,
+};
+
+/**
+ * Every View Assist timer, alarm, reminder and delayed command on this device, with a live
+ * countdown and a cancel (or, once ringing, dismiss) button.
+ *
+ * Tiles run two wide (one on narrow cards), as many rows as needed, each with a capped height so a
+ * few timers don't stretch to fill the page. When they don't fit, the list scrolls inside the card
+ * so the header stays in place. Widgets in the `main` slot sit above the timers.
+ */
+class TimersLayout extends VALayout<TimersLayoutConfig> {
+  @state() private _hasSlotted = false;
+
+  /** Timers the user cancelled that VA hasn't removed yet (shown dimmed meanwhile). */
+  @state() private _cancelling: ReadonlySet<string> = new Set();
+
+  /** Bumped every second while something counts down (every minute otherwise, for day labels). */
+  @state() private _tick = 0;
+
+  private _ticker?: number;
+
+  private _tickPeriod?: number;
+
+  /** Re-renders for VA status changes and HA locale/theme changes, but no entity updates. */
+  protected override get entities() {
+    return [];
+  }
+
+  public override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this._stopTicker();
+  }
+
+  protected override willUpdate(changedProps: PropertyValues): void {
+    super.willUpdate(changedProps);
+    // Same as the weather layout: know about slotted widgets before the first paint.
+    if (!this.hasUpdated) {
+      this._hasSlotted = [...this.children].some((child) => child.getAttribute('slot') === 'main');
+    }
+    if (changedProps.has('va') && this._cancelling.size) {
+      // Forget cancelled timers once VA has dropped them.
+      const ids = new Set((this.va?.timers ?? []).map((timer) => timer.id));
+      const still = [...this._cancelling].filter((id) => ids.has(id));
+      if (still.length !== this._cancelling.size) this._cancelling = new Set(still);
+    }
+  }
+
+  protected override updated(changedProps: PropertyValues): void {
+    super.updated(changedProps);
+    // Seconds while something counts down; minutes while only day/time labels are shown (so
+    // "Today" rolls over at midnight); nothing when there's nothing to update.
+    const timers = this._timers().filter((timer) => !isRinging(timer));
+    if (timers.some(isIntervalTimer)) this._startTicker(1000);
+    else if (timers.length) this._startTicker(60_000);
+    else this._stopTicker();
+  }
+
+  private _timers(): VATimer[] {
+    return listedTimers(this.va?.timers);
+  }
+
+  /** Ticks on server-time boundaries, so every countdown changes together and exactly once. */
+  private _startTicker(period: number): void {
+    if (this._ticker !== undefined && this._tickPeriod === period) return;
+    this._stopTicker();
+    this._tickPeriod = period;
+    const schedule = () => {
+      const now = Date.now() + getServerTimeDelta();
+      this._ticker = window.setTimeout(tick, period - (now % period) || period);
+    };
+    const tick = () => {
+      this._tick += 1;
+      schedule();
+    };
+    schedule();
+  }
+
+  private _stopTicker(): void {
+    window.clearTimeout(this._ticker);
+    this._ticker = undefined;
+    this._tickPeriod = undefined;
+  }
+
+  /* ---------- Render ---------- */
+
+  protected override render() {
+    const timers = this._timers();
+    const now = Date.now() + getServerTimeDelta();
+
+    return html`
+      <div class="scroller">
+        <div class="extras ${this._hasSlotted ? '' : 'empty'}">
+          <slot name="main" @slotchange=${this._slotChanged}></slot>
+        </div>
+        ${
+          timers.length
+            ? html`<div class=${classMap({ list: true, single: timers.length === 1 })} role="list">
+                ${repeat(
+                  timers,
+                  (timer) => timer.id,
+                  (timer) => this._renderTimer(timer, now),
+                )}
+              </div>`
+            : this._renderEmpty()
+        }
+      </div>
+    `;
+  }
+
+  private _renderEmpty() {
+    return html`
+      <div class="empty-state">
+        <ha-svg-icon .path=${mdiTimerOffOutline}></ha-svg-icon>
+        <div>${localize(this.hass, 'layouts.timers.empty')}</div>
+      </div>
+    `;
+  }
+
+  private _renderTimer(timer: VATimer, now: number) {
+    const t = (key: string, values?: Record<string, string>) =>
+      localize(this.hass, `layouts.timers.${key}`, values);
+    const ringing = isRinging(timer);
+    const snoozed = timer.status === 'snoozed';
+    const cancelling = this._cancelling.has(timer.id);
+    const kind = t(`classes.${timer.timer_class}`);
+    const expiry = timerExpiry(timer);
+    const action = ringing ? t('dismiss') : t('cancel');
+    const interval = isIntervalTimer(timer);
+    // Interval timers are always titled (name, the spoken request, or the duration). Time-based
+    // ones only show a name the user gave; their time and day say the rest.
+    const name = interval
+      ? (timerName(timer) ?? this._duration(timer) ?? kind)
+      : timer.name?.trim() || undefined;
+    const label = name ?? `${kind} ${this._time(expiry)}`;
+    const snoozedChip = snoozed ? html`<span class="chip">${t('snoozed')}</span>` : nothing;
+
+    return html`
+      <div
+        class=${classMap({
+          timer: true,
+          [`class-${timer.timer_class}`]: true,
+          ringing,
+          snoozed,
+          cancelling,
+        })}
+        role="listitem"
+      >
+        <div class="badge" role="img" aria-label=${kind} title=${kind}>
+          <ha-svg-icon
+            .path=${ringing ? mdiBellRing : snoozed ? mdiAlarmSnooze : (CLASS_ICONS[timer.timer_class] ?? mdiTimerOutline)}
+          ></ha-svg-icon>
+        </div>
+        <div class="info">
+          ${name ? html`<div class="name">${name}</div>` : nothing}
+          ${
+            ringing
+              ? html`<div class="main sounding" role="status">${t('sounding')}</div>`
+              : interval
+                ? html`<div class="main" role="timer">${this._countdown(expiry - now)}</div>
+                    ${snoozed ? html`<div class="sub">${snoozedChip}</div>` : nothing}`
+                : html`<div class="main">${this._time(expiry)}</div>
+                    <div class="sub"><span>${this._day(expiry, now)}</span>${snoozedChip}</div>`
+          }
+        </div>
+        <button
+          class="cancel"
+          aria-label=${`${action}: ${label}`}
+          title=${action}
+          ?disabled=${cancelling}
+          @click=${() => this._cancel(timer)}
+        >
+          <ha-svg-icon .path=${ringing ? mdiBellOff : mdiClose}></ha-svg-icon>
+        </button>
+      </div>
+    `;
+  }
+
+  /** `4:05`, `1:02:03`, or with days (`2d 3:04:05`) for alarms further ahead. */
+  private _countdown(ms: number): string {
+    const days = Math.floor(Math.max(ms, 0) / DAY_MS);
+    const rest = formatCountdown(ms - days * DAY_MS);
+    return days
+      ? `${localize(this.hass, 'layouts.timers.days', { days: String(days) })} ${rest}`
+      : rest;
+  }
+
+  /** The interval set, e.g. "1 hour 30 minutes", for unnamed timers without a spoken request. */
+  private _duration(timer: VATimer): string | undefined {
+    const info = timer.timer_info;
+    const locale = this._language;
+    const parts = (
+      [
+        ['day', info?.days],
+        ['hour', info?.hours],
+        ['minute', info?.minutes],
+        ['second', info?.seconds],
+      ] as const
+    )
+      .filter(([, value]) => typeof value === 'number' && value > 0)
+      .map(([unit, value]) =>
+        new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(value!),
+      );
+    return parts.length ? parts.join(' ') : undefined;
+  }
+
+  private get _language(): string | undefined {
+    return resolveLanguage(this.hass?.locale?.language, this.hass?.language);
+  }
+
+  /** `07:00` / `7:00 AM`, following the device, then HA, 12/24h setting. */
+  private _time(expiry: number): string {
+    const locale = this._language;
+    return getDateTimeFormat(locale, {
+      timeZone: resolveTimeZone(this.hass),
+      hour: 'numeric',
+      minute: '2-digit',
+      hourCycle: resolveHourCycle(
+        'auto',
+        this.hass,
+        locale,
+        this.va?.config?.dashboard?.display_settings?.time_format,
+      ),
+    }).format(expiry);
+  }
+
+  /** "Today", "Tomorrow", a weekday within the week, then a date. */
+  private _day(expiry: number, now: number): string {
+    const locale = this._language;
+    const timeZone = resolveTimeZone(this.hass);
+    const key = dayKey(new Date(expiry), timeZone);
+    const today = dayKey(new Date(now), timeZone);
+    const offset = key === today ? 0 : key === dayKey(new Date(now + DAY_MS), timeZone) ? 1 : 2;
+    if (offset < 2) {
+      const text = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(offset, 'day');
+      return text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
+    }
+    return getDateTimeFormat(
+      locale,
+      expiry - now < 6 * DAY_MS
+        ? { timeZone, weekday: 'long' }
+        : { timeZone, weekday: 'short', day: 'numeric', month: 'short' },
+    ).format(expiry);
+  }
+
+  /** Cancel through HA's action handler (the same service the stock VA timers view calls). */
+  private _cancel(timer: VATimer): void {
+    if (this.preview) return;
+    const tapAction: PerformActionConfig = {
+      action: 'perform-action',
+      perform_action: 'view_assist.cancel_timer',
+      data: { timer_id: timer.id },
+      ...(this.config.confirm_cancel ? { confirmation: true } : {}),
+    };
+    fireTapAction(this, { tap_action: tapAction });
+    // With a confirmation dialog the user may still back out, so only dim without one.
+    if (!this.config.confirm_cancel) this._cancelling = new Set([...this._cancelling, timer.id]);
+  }
+
+  private _slotChanged(ev: Event): void {
+    this._hasSlotted = (ev.target as HTMLSlotElement).assignedElements().length > 0;
+  }
+
+  static override styles = [
+    VALayout.styles,
+    css`
+      /*
+       * Like the weather layout, the host is a size container (with an aspect-ratio fallback when
+       * the card height comes from content), so tiles size against both screen dimensions. The
+       * scroller inside it scrolls when the timers don't fit, leaving the card header in place.
+       */
+      :host {
+        container-type: size;
+        width: 100%;
+        aspect-ratio: var(--va-timers-aspect-ratio, 16 / 9);
+        color: var(--primary-text-color);
+        --timers-gap: min(2cqw, 2.5cqh);
+        --timers-ringing-color: var(--va-timers-sounding-color, var(--error-color, #db4437));
+      }
+      .scroller {
+        height: 100%;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        gap: var(--timers-gap);
+        padding-block: var(--va-card-padding, min(3cqw, 3cqh));
+        padding-inline: var(--va-timers-padding-inline, max(24px, min(5cqw, 8cqh)));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+      }
+      .extras {
+        flex: none;
+      }
+      .extras.empty {
+        display: none;
+      }
+
+      /* ---- List ---- */
+      /* Two wide, rows as needed; tiles keep their own height rather than filling the page. */
+      .list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--timers-gap);
+        align-content: start;
+        /*
+         * Centred vertically while the timers fit. Auto margins (not justify-content: center) fall
+         * back to 0 when the list overflows, so it then starts at the top and scrolls normally
+         * instead of being pushed out of reach above the scroll area.
+         */
+        margin-block: auto;
+        --name-size: max(14px, min(2.4cqw, 4.5cqh));
+        --main-size: max(26px, min(6cqw, 11cqh));
+        --sub-size: max(12px, min(2.2cqw, 4cqh));
+        --badge-size: max(40px, min(7cqw, 12cqh));
+        --button-size: max(48px, min(7cqw, 12cqh));
+      }
+
+      /*
+       * A single timer: one larger tile in the centre of the screen. Text and icon grow; the
+       * cancel button keeps its usual size.
+       */
+      .list.single {
+        grid-template-columns: minmax(0, var(--va-timers-single-width, max(360px, 60cqw)));
+        justify-content: center;
+        --name-size: max(18px, min(4cqw, 7cqh));
+        --main-size: max(40px, min(12cqw, 22cqh));
+        --sub-size: max(14px, min(3.4cqw, 6cqh));
+        --badge-size: max(56px, min(11cqw, 20cqh));
+      }
+      .single .timer {
+        max-height: var(--va-timers-single-max-height, max(160px, 55cqh));
+        gap: min(3.5cqw, 4.5cqh);
+        padding: min(3cqw, 4cqh) min(3.5cqw, 4.5cqh);
+      }
+
+      /* ---- Tile ---- */
+      .timer {
+        position: relative;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: min(2.5cqw, 3cqh);
+        padding: min(2cqw, 2.5cqh) min(2.5cqw, 3cqh);
+        max-height: var(--va-timers-tile-max-height, max(96px, 30cqh));
+        box-sizing: border-box;
+        border-radius: var(--ha-border-radius-xl, 16px);
+        background: var(
+          --va-timers-tile-background,
+          rgba(var(--rgb-primary-text-color, 255, 255, 255), 0.08)
+        );
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        overflow: hidden;
+        transition: opacity 0.3s;
+        --class-color: var(--va-timers-timer-color, var(--blue-color, #2196f3));
+      }
+      .class-alarm {
+        --class-color: var(--va-timers-alarm-color, var(--orange-color, #ff9800));
+      }
+      .class-reminder {
+        --class-color: var(--va-timers-reminder-color, var(--purple-color, #926bc7));
+      }
+      .class-command {
+        --class-color: var(--va-timers-command-color, var(--teal-color, #009688));
+      }
+      .timer > * {
+        position: relative;
+      }
+      .badge {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--badge-size);
+        height: var(--badge-size);
+        border-radius: 50%;
+        color: var(--class-color);
+        background: color-mix(in srgb, var(--class-color) 20%, transparent);
+      }
+      .badge ha-svg-icon {
+        --mdc-icon-size: calc(var(--badge-size) * 0.55);
+      }
+      .info {
+        min-width: 0;
+      }
+      .name {
+        font-size: var(--name-size);
+        font-weight: var(--ha-font-weight-medium, 500);
+        line-height: 1.2;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .main {
+        font-size: var(--main-size);
+        font-weight: var(--ha-font-weight-light, 300);
+        line-height: 1.1;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sub {
+        font-size: var(--sub-size);
+        color: var(--secondary-text-color);
+        line-height: 1.2;
+        display: flex;
+        gap: 0.8em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .chip {
+        color: var(--class-color);
+        font-weight: var(--ha-font-weight-medium, 500);
+      }
+
+      /* ---- Cancel / dismiss ---- */
+      .cancel {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--button-size);
+        height: var(--button-size);
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        cursor: pointer;
+        color: var(--timers-ringing-color);
+        background: color-mix(in srgb, var(--timers-ringing-color) 18%, transparent);
+        -webkit-tap-highlight-color: transparent;
+      }
+      .cancel ha-svg-icon {
+        --mdc-icon-size: calc(var(--button-size) * 0.5);
+      }
+      .cancel:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
+      }
+      .cancel:active {
+        transform: scale(0.95);
+      }
+      .cancel:disabled {
+        cursor: default;
+      }
+
+      /* ---- Ringing ---- */
+      .ringing {
+        box-shadow: inset 0 0 0 2px var(--timers-ringing-color);
+      }
+      /* Pulse an overlay's opacity (compositor-only, cheap on slow tablets). */
+      .ringing::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: var(--timers-ringing-color);
+        opacity: 0;
+        animation: pulse 1.6s ease-in-out infinite;
+        pointer-events: none;
+      }
+      .ringing .badge {
+        color: var(--timers-ringing-color);
+        background: color-mix(in srgb, var(--timers-ringing-color) 25%, transparent);
+      }
+      .ringing .badge ha-svg-icon {
+        animation: ring 1.6s ease-in-out infinite;
+      }
+      .main.sounding {
+        color: var(--timers-ringing-color);
+        font-weight: var(--ha-font-weight-medium, 500);
+      }
+      .ringing .cancel {
+        color: var(--text-primary-color, #fff);
+        background: var(--timers-ringing-color);
+      }
+      .cancelling {
+        opacity: 0.4;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.18;
+        }
+      }
+      @keyframes ring {
+        0%,
+        50%,
+        100% {
+          transform: rotate(0);
+        }
+        10%,
+        30% {
+          transform: rotate(-14deg);
+        }
+        20%,
+        40% {
+          transform: rotate(14deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ringing::before,
+        .ringing .badge ha-svg-icon {
+          animation: none;
+        }
+        .ringing::before {
+          opacity: 0.12;
+        }
+      }
+
+      /* ---- Empty ---- */
+      .empty-state {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: min(2cqw, 3cqh);
+        color: var(--secondary-text-color);
+        font-size: max(16px, min(4cqw, 7cqh));
+      }
+      .empty-state ha-svg-icon {
+        --mdc-icon-size: max(48px, min(14cqw, 26cqh));
+        width: var(--mdc-icon-size);
+        height: var(--mdc-icon-size);
+        opacity: 0.6;
+      }
+
+      /* Narrow cards: one column. */
+      @container (max-width: 600px) {
+        .list {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+    `,
+  ];
+}
+
+export const timersLayout = defineLayout<TimersLayoutConfig>(
+  {
+    type: 'timers',
+    element: 'va-card-layout-timers',
+    icon: mdiTimerOutline,
+    slots: ['main'],
+    defaults: { confirm_cancel: false },
+    gridOptions: { columns: 'full', rows: 8, min_columns: 6, min_rows: 4 },
+    schema: () => [{ name: 'confirm_cancel', selector: { boolean: {} } }],
+  },
+  TimersLayout,
+);
